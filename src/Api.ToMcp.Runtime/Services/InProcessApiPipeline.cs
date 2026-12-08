@@ -501,8 +501,11 @@ internal sealed class InProcessApiPipeline
             });
 
             // What the app keeps on the connection, as ASP.NET Core's Negotiate handler keeps the user's sign-in there. That
-            // handler throws when there is none.
-            features.Set(caller?.Features.Get<IConnectionItemsFeature>() ?? new DefaultConnectionContext());
+            // handler throws when there is none. A request that a message handler gave a Negotiate token signs in a
+            // connection of its own: on the caller's, it would replace the caller's sign-in with its own.
+            var isSigningIn = requestFeature.Headers.Authorization.ToString().StartsWith(nameof(AuthenticationSchemes.Negotiate), StringComparison.OrdinalIgnoreCase);
+            var callerConnection = isSigningIn ? null : caller?.Features.Get<IConnectionItemsFeature>();
+            features.Set(callerConnection ?? new DefaultConnectionContext());
 
             var tlsConnection = caller?.Features.Get<ITlsConnectionFeature>();
             if (tlsConnection is not null)

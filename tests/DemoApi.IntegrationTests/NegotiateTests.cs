@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Reflection;
 using System.Security.Principal;
 using System.Text;
@@ -11,6 +12,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -150,11 +152,58 @@ public sealed class NegotiateTests
         Assert.Equal(expected, await caller.CallAsync(FakeWindows.KerberosToken("ann")));
     }
 
+    /// <summary>
+    /// As a message handler does that signs the tools' requests in as a service account. Were that sign-in kept on the
+    /// caller's connection, the caller's own requests would run as the account.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AToolsRequest_ThatSignsInAsSomeoneElse_LeavesTheCallerSignedIn(bool isKept)
+    {
+        await using var app = await StartAsync(
+            doesApiRequireSignIn: true,
+            configureNegotiate: options => options.PersistKerberosCredentials = isKept,
+            configureInvoker: invoker => invoker.AddHttpMessageHandler(() => new ServiceAccountHandler()));
+        using var caller = new Caller(app);
+        await caller.SignInAsync("ann");
+
+        await caller.CallAsync();
+        var afterCall = await caller.SendAsync(HttpMethod.Get, ApiPath);
+        await caller.ListAsync();
+        var afterList = await caller.SendAsync(HttpMethod.Get, ApiPath);
+
+        Assert.Equal((HttpStatusCode.OK, "[\"ann\"]"), afterCall);
+        Assert.Equal((HttpStatusCode.OK, "[\"ann\"]"), afterList);
+    }
+
+    /// <summary>
+    /// An MCP client signs in only where it is asked to, which is at the MCP endpoint.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnMcpEndpointInAGroupThatRequiresSignIn_AsksTheClientToSignIn(bool isNegotiateTheDefault)
+    {
+        await using var app = await StartAsync(isNegotiateTheDefault, doesApiRequireSignIn: true, doesMcpRequireSignIn: true);
+        using var caller = new Caller(app);
+
+        var refused = await caller.SendAsync(HttpMethod.Post, "/mcp", Caller.ToolsList);
+        var challenge = await caller.SendAsync(HttpMethod.Post, "/mcp", Caller.ToolsList, FakeWindows.NtlmHello);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, challenge.Status);
+        Assert.Contains(ToolName, await caller.ListAsync(FakeWindows.NtlmToken("ann")));
+        Assert.Equal("ann", await caller.CallAsync());
+    }
+
     private static async Task<WebApplication> StartAsync(
         bool isNegotiateTheDefault = true,
         bool doesApiRequireSignIn = false,
+        bool doesMcpRequireSignIn = false,
         Action<NegotiateOptions>? configureNegotiate = null,
-        Action<AuthorizationOptions>? configureAuthorization = null)
+        Action<AuthorizationOptions>? configureAuthorization = null,
+        Action<IHttpClientBuilder>? configureInvoker = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -170,6 +219,7 @@ public sealed class NegotiateTests
         });
         builder.Services.AddAuthorization(options => configureAuthorization?.Invoke(options));
         builder.Services.AddMcpTools(typeof(Program).Assembly, options => options.ArePropertyDescriptionsFromXmlDocs = false);
+        configureInvoker?.Invoke(builder.Services.AddHttpClient(nameof(IMcpHttpInvoker)));
 
         var app = builder.Build();
         app.UseAuthentication();
@@ -177,19 +227,28 @@ public sealed class NegotiateTests
         app.Use((context, next) => context.Request.Path == ApiPath
             ? context.Response.WriteAsJsonAsync(new[] { context.User.Identity?.Name ?? Anonymous })
             : next(context));
+        var signIn = new AuthorizeAttribute { AuthenticationSchemes = isNegotiateTheDefault ? null : NegotiateDefaults.AuthenticationScheme };
         var controllers = app.MapControllers();
         if (doesApiRequireSignIn)
         {
-            controllers.RequireAuthorization(new AuthorizeAttribute
-            {
-                AuthenticationSchemes = isNegotiateTheDefault ? null : NegotiateDefaults.AuthenticationScheme
-            });
+            controllers.RequireAuthorization(signIn);
         }
 
-        app.MapMcpEndpoint("mcp");
+        IEndpointRouteBuilder mcp = doesMcpRequireSignIn ? app.MapGroup("").RequireAuthorization(signIn) : app;
+        mcp.MapMcpEndpoint("mcp");
         await app.StartAsync();
 
         return app;
+    }
+
+    private sealed class ServiceAccountHandler : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue(NegotiateDefaults.AuthenticationScheme, FakeWindows.KerberosToken("service"));
+
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 
     /// <summary>

@@ -177,6 +177,29 @@ public class InProcessApiPipelineTests
         Assert.Equal("ann", await response.Content.ReadAsStringAsync());
     }
 
+    /// <summary>
+    /// A message handler of the invoker's client can set any header after the invoker.
+    /// </summary>
+    [Theory]
+    [InlineData("nobody", "Negotiate YIIabc==")]
+    [InlineData("nobody", "negotiate YIIabc==")]
+    [InlineData("nobody", "Negotiate YIIabc==", "Bearer abc")]
+    [InlineData("ann", "Bearer abc")]
+    public async Task SendAsync_GivesARequest_ThatSignsInAConnection_OneOfItsOwn(string expected, params string[] authorization)
+    {
+        var pipeline = Build(app => app.Run(context =>
+            context.Response.WriteAsync($"{context.Features.Get<IConnectionItemsFeature>()!.Items["user"] ?? "nobody"}")));
+        var connection = new DefaultConnectionContext { Items = new ConnectionItems(new Dictionary<object, object?> { ["user"] = "ann" }) };
+        var caller = new DefaultHttpContext();
+        caller.Features.Set<IConnectionItemsFeature>(connection);
+        var request = new HttpRequestMessage(HttpMethod.Get, ItemsUrl);
+        request.Headers.TryAddWithoutValidation("Authorization", authorization);
+
+        using var response = await pipeline.SendAsync(request, caller, CancellationToken.None);
+
+        Assert.Equal(expected, await response.Content.ReadAsStringAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
