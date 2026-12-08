@@ -713,6 +713,8 @@ The MCP endpoint never lets in a caller your app's own authorization would refus
 
 The policies come from your `IAuthorizationPolicyProvider` on each request, so a custom provider works as it does for the rest of the app. A policy that names its own authentication schemes is met only through them: one tied to an API-key or certificate scheme still needs that credential, and the bearer token alone does not meet it. A policy that names none is met by the caller the SDK's scheme signed in. Several policies you add count as one, as on any ASP.NET Core endpoint: the schemes any of them names sign the caller in for all of them. A caller the policies refuse gets `403`; one who is not signed in gets the SDK's `401` challenge.
 
+Do not name the scheme of your bearer tokens in a policy you add. The endpoint already reads the token, and naming its scheme adds that scheme's own challenge to the SDK's, which some clients cannot read then, and gives the user every claim twice.
+
 The endpoint has to apply these policies itself. ASP.NET Core applies the fallback policy only to endpoints without authorization metadata, and `[Authorize]` stops bringing in the default policy once a policy object is on the endpoint. And as it merges the policies you add with the endpoint's own, a bearer token alone would meet one tied to an API key.
 
 The rest of your app's authentication stays as it was: its default and challenge schemes do not change, and an app with a single scheme and no default keeps that scheme as its default after the SDK's scheme is added. Your API's endpoints still answer a missing token with their own `401`. An app with no scheme of its own gets no SDK scheme either, so it cannot become the default of the whole app; the MCP endpoint then fails, and the startup log says why. Do not also call the SDK's `AddAuthentication().AddMcp()`: `AddMcpTools` adds that scheme.
@@ -1443,6 +1445,8 @@ The tool's arguments keep the names of the action's parameters, as MCP passes th
 
 ## Migrating from 3.x
 
+### `MapMcpEndpoint` returns the endpoint
+
 `MapMcpEndpoint` returns the MCP endpoint's `IEndpointConventionBuilder` instead of the route builder it was called on, so you can chain `RequireAuthorization` and the like to it. `app.MapMcpEndpoint("mcp");` compiles as before. Only code that used the returned route builder, to chain another `Map` call or to return it, has to change:
 
 ```csharp
@@ -1452,6 +1456,21 @@ app.MapMcpEndpoint("mcp").MapControllers();
 // 4.x
 app.MapMcpEndpoint("mcp");
 app.MapControllers();
+```
+
+### Policies of a route group that name a scheme
+
+⚠️ This concerns you only if [OAuth sign-in](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) is on and the MCP endpoint is in a route group whose policy names an authentication scheme, such as one for API keys. In 3.x, either the token or the API key let a caller in. In 4.x, a caller needs the token, and the API key as well if the policy accepts nothing else.
+
+To go on letting in callers who have only an API key, have the SDK's scheme accept it too:
+
+```csharp
+builder.Services.AddAuthentication()
+    .AddPolicyScheme("ApiKeyOrToken", null, options => options.ForwardDefaultSelector = context =>
+        context.Request.Headers.ContainsKey("X-Api-Key") ? "ApiKey" : JwtBearerDefaults.AuthenticationScheme);
+builder.Services.Configure<McpAuthenticationOptions>(
+    McpAuthenticationDefaults.AuthenticationScheme,
+    options => options.ForwardAuthenticate = "ApiKeyOrToken");
 ```
 
 ## Migrating from 2.x

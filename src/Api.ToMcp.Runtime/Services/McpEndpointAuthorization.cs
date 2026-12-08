@@ -33,7 +33,7 @@ internal static class McpEndpointAuthorization
     /// <summary>
     /// Requires a signed-in caller who meets the app's default and fallback policies and the ones it added to the endpoint.
     /// For a <c>Finally</c> convention, which puts the endpoint's policy after those: ASP.NET Core then has the MCP SDK's
-    /// scheme answer a refused caller last, and its answer stands.
+    /// scheme answer a refused caller last, so its status stands unless another scheme has written a response.
     /// </summary>
     public static void RequireSignIn(EndpointBuilder endpoint, IHttpContextAccessor httpContextAccessor)
     {
@@ -42,6 +42,11 @@ internal static class McpEndpointAuthorization
             .RequireAuthenticatedUser()
             .AddRequirements(new McpAppPoliciesRequirement(httpContextAccessor))
             .Build());
+    }
+
+    public static bool IsSignInRequired(Endpoint? endpoint)
+    {
+        return endpoint is not null && endpoint.Metadata.Any(x => ReferenceEquals(x, Authorize));
     }
 
     /// <summary>
@@ -88,40 +93,44 @@ internal sealed class McpAppPoliciesRequirement : IAuthorizationRequirement, IAu
         var policyProvider = services.GetRequiredService<IAuthorizationPolicyProvider>();
         var authorizationService = services.GetRequiredService<IAuthorizationService>();
 
+        var policies = new List<AuthorizationPolicy> { await policyProvider.GetDefaultPolicyAsync() };
+        var fallbackPolicy = await policyProvider.GetFallbackPolicyAsync();
+        if (fallbackPolicy is not null)
+        {
+            policies.Add(fallbackPolicy);
+        }
+
         var mcpUser = context.User;
         var addedPolicy = await CombineAddedAuthorizationAsync(endpoint, policyProvider);
         if (addedPolicy is not null && addedPolicy.AuthenticationSchemes.Count > 0)
         {
             // ASP.NET Core has signed the caller in through these schemes too, and checks the policy against all of their
             // identities together.
+            policies.Add(addedPolicy);
             mcpUser = await SignInAsync([McpAuthenticationDefaults.AuthenticationScheme], httpContext);
             if (!mcpUser.Identities.Any(x => x.IsAuthenticated))
             {
-                return;
-            }
-
-            var isAddedPolicyMet = await IsMetAsync(addedPolicy, mcpUser, context.Resource, httpContext, authorizationService);
-            if (!isAddedPolicyMet)
-            {
+                context.Fail();
                 return;
             }
         }
 
-        var defaultPolicy = await policyProvider.GetDefaultPolicyAsync();
-        var isDefaultPolicyMet = await IsMetAsync(defaultPolicy, mcpUser, context.Resource, httpContext, authorizationService);
-        if (!isDefaultPolicyMet)
+        foreach (var policy in policies)
         {
+            var isMet = await IsMetAsync(policy, mcpUser, context.Resource, httpContext, authorizationService);
+            if (isMet)
+            {
+                continue;
+            }
+
+            // An app's handler may meet every requirement for some callers, such as administrators, and has met those of
+            // the policy if it does so for the caller the policy is about. For another caller it must not meet this one.
+            if (policy.AuthenticationSchemes.Count > 0 || !ReferenceEquals(mcpUser, context.User))
+            {
+                context.Fail();
+            }
+
             return;
-        }
-
-        var fallbackPolicy = await policyProvider.GetFallbackPolicyAsync();
-        if (fallbackPolicy is not null)
-        {
-            var isFallbackPolicyMet = await IsMetAsync(fallbackPolicy, mcpUser, context.Resource, httpContext, authorizationService);
-            if (!isFallbackPolicyMet)
-            {
-                return;
-            }
         }
 
         context.Succeed(this);
@@ -180,20 +189,23 @@ internal sealed class McpAppPoliciesRequirement : IAuthorizationRequirement, IAu
     }
 
     /// <summary>
-    /// The caller as the schemes sign them in, their identities together as <c>PolicyEvaluator</c> puts them.
+    /// The caller as the schemes sign them in, their identities together, those of the last scheme first, as
+    /// <c>PolicyEvaluator</c> puts them.
     /// </summary>
     private static async Task<ClaimsPrincipal> SignInAsync(IEnumerable<string> schemes, HttpContext httpContext)
     {
-        var identities = new List<ClaimsIdentity>();
+        ClaimsPrincipal? user = null;
         foreach (var scheme in schemes)
         {
             var result = await httpContext.AuthenticateAsync(scheme);
-            if (result.Succeeded && result.Principal is not null)
+            if (!result.Succeeded)
             {
-                identities.AddRange(result.Principal.Identities);
+                continue;
             }
+
+            user = user is null ? result.Principal : new ClaimsPrincipal(result.Principal.Identities.Concat(user.Identities));
         }
 
-        return new ClaimsPrincipal(identities);
+        return user ?? new ClaimsPrincipal();
     }
 }

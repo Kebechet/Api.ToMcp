@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 using System.Text.Json;
 using Api.ToMcp.Runtime;
 using Microsoft.AspNetCore.Authentication;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.AspNetCore.Authentication;
 using Xunit;
 using static DemoApi.IntegrationTests.OAuthTestApp;
 
@@ -250,6 +252,133 @@ public sealed class McpToolsetAuthorizationTests
         Assert.Equal(HttpStatusCode.OK, tokenAndKey.StatusCode);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AHandlerThatLetsSomeCallersDoEverything_DoesNotLetThemInWithoutThePolicysScheme(bool isSignInDiscoverable, bool isTheFallbackPolicy)
+    {
+        var policy = new AuthorizationPolicyBuilder(ApiKeyHandler.SchemeName).RequireAuthenticatedUser().Build();
+        await using var app = await StartAsync(
+            isSignInDiscoverable,
+            configureAuthentication: AddBearerAndApiKey,
+            configureAuthorization: options => options.FallbackPolicy = isTheFallbackPolicy ? policy : null,
+            configureServices: services => services.AddSingleton<IAuthorizationHandler>(new EverythingHandler(x => x.IsInRole(MemberRole))),
+            mapMoreEndpoints: x =>
+            {
+                var endpoint = x.MapMcpEndpoint(CatalogPath, toolset: CatalogToolset);
+                if (!isTheFallbackPolicy)
+                {
+                    endpoint.RequireAuthorization(policy);
+                }
+            });
+        var catalogUrl = app.Urls.Single() + CatalogPath;
+
+        using var tokenOnly = await PostAsync(catalogUrl, ToolsList, MemberToken);
+        using var tokenAndKey = await PostAsync(catalogUrl, ToolsList, MemberToken, headers: ApiKey);
+
+        Assert.True(
+            tokenOnly.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden,
+            $"A bearer token alone got {(int)tokenOnly.StatusCode}.");
+        Assert.Equal(HttpStatusCode.OK, tokenAndKey.StatusCode);
+    }
+
+    [Fact]
+    public async Task AHandlerThatLetsTheOtherSchemesCallersDoEverything_DoesNotLetThemInWithoutAToken_OrPastTheDefaultPolicy()
+    {
+        await using var app = await StartAsync(
+            configureAuthentication: AddBearerAndApiKey,
+            configureAuthorization: options =>
+            {
+                AddPolicies(options);
+                options.DefaultPolicy = new AuthorizationPolicyBuilder().RequireRole(MemberRole).Build();
+            },
+            configureServices: services => services.AddSingleton<IAuthorizationHandler>(new EverythingHandler(IsApiKeyUser)),
+            mapMoreEndpoints: x => x.MapMcpEndpoint(CatalogPath, toolset: CatalogToolset).RequireAuthorization(ApiKeyOnly));
+        var catalogUrl = app.Urls.Single() + CatalogPath;
+
+        using var keyOnly = await PostAsync(catalogUrl, ToolsList, authorization: null, headers: ApiKey);
+        using var other = await PostAsync(catalogUrl, ToolsList, ReadToken, headers: ApiKey);
+        using var member = await PostAsync(catalogUrl, ToolsList, MemberToken, headers: ApiKey);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, keyOnly.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, other.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, member.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheUserOfAPolicyThatNamesSeveralSchemes_IsFirstTheOneOfTheLast(bool isSignInDiscoverable)
+    {
+        await using var app = await StartAsync(
+            isSignInDiscoverable,
+            configureAuthentication: AddBearerAndApiKey,
+            configureAuthorization: options => options.FallbackPolicy = new AuthorizationPolicyBuilder(TokenHandler.SchemeName, ApiKeyHandler.SchemeName)
+                .RequireAssertion(x => x.User.Identity?.AuthenticationType == ApiKeyHandler.SchemeName)
+                .Build());
+
+        using var response = await PostAsync(app.Urls.Single() + "/mcp", ToolsList, ReadToken, headers: ApiKey);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheUserOfAPolicyThatNamesAScheme_KeepsItsType(bool isSignInDiscoverable)
+    {
+        await using var app = await StartAsync(
+            isSignInDiscoverable,
+            configureAuthentication: AddBearerAndApiKey,
+            configureAuthorization: options => options.FallbackPolicy = new AuthorizationPolicyBuilder(ApiKeyHandler.SchemeName)
+                .RequireAssertion(x => x.User is AppUser)
+                .Build(),
+            configureServices: services => services.AddSingleton<IClaimsTransformation, AppUserTransformation>());
+
+        using var response = await PostAsync(app.Urls.Single() + "/mcp", ToolsList, ReadToken, headers: ApiKey);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ASchemeThatWritesAResponse_AnswersACallerThePolicyRefuses()
+    {
+        await using var app = await StartAsync(
+            configureAuthentication: services => services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, TokenHandler>(TokenHandler.SchemeName, null)
+                .AddCookie(options =>
+                {
+                    options.Events.OnRedirectToLogin = context => WriteAsync(context.Response, HttpStatusCode.Unauthorized);
+                    options.Events.OnRedirectToAccessDenied = context => WriteAsync(context.Response, HttpStatusCode.Forbidden);
+                }),
+            mapMoreEndpoints: x => x.MapMcpEndpoint(CatalogPath, toolset: CatalogToolset)
+                .RequireAuthorization(new AuthorizationPolicyBuilder(CookieAuthenticationDefaults.AuthenticationScheme).RequireAuthenticatedUser().Build()));
+        var catalogUrl = app.Urls.Single() + CatalogPath;
+
+        using var anonymous = await PostAsync(catalogUrl, ToolsList, authorization: null);
+        using var refused = await PostAsync(catalogUrl, ToolsList, ReadToken);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(nameof(HttpStatusCode.Unauthorized), await anonymous.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Equal(nameof(HttpStatusCode.Forbidden), await refused.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task AnEndpointOfTheAppThatNamesTheSdksScheme_ForbidsACallerAnotherSchemeSignedIn()
+    {
+        var policy = new AuthorizationPolicyBuilder(ApiKeyHandler.SchemeName, McpAuthenticationDefaults.AuthenticationScheme).RequireRole(MemberRole).Build();
+        await using var app = await StartAsync(
+            configureAuthentication: AddBearerAndApiKey,
+            mapMoreEndpoints: x => x.MapPost("/members", () => "").RequireAuthorization(policy));
+
+        using var response = await PostAsync(app.Urls.Single() + "/members", "{}", authorization: null, headers: ApiKey);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
     [Fact]
     public async Task ATool_IsCalledByTheTokensUser_WhenAPolicyIsMetThroughAnotherScheme()
     {
@@ -326,7 +455,7 @@ public sealed class McpToolsetAuthorizationTests
             configureAuthorization: options =>
             {
                 AddPolicies(options);
-                options.DefaultPolicy = new AuthorizationPolicyBuilder().RequireAssertion(x => x.User.Identities.Any(y => y.AuthenticationType == ApiKeyHandler.SchemeName)).Build();
+                options.DefaultPolicy = new AuthorizationPolicyBuilder().RequireAssertion(x => IsApiKeyUser(x.User)).Build();
             },
             mapMoreEndpoints: x => x.MapMcpEndpoint(CatalogPath, toolset: CatalogToolset).RequireAuthorization(ApiKeyOnly));
 
@@ -420,6 +549,17 @@ public sealed class McpToolsetAuthorizationTests
         options.AddPolicy(ApiKeyOnly, policy => policy.AddAuthenticationSchemes(ApiKeyHandler.SchemeName).RequireAuthenticatedUser());
     }
 
+    private static bool IsApiKeyUser(ClaimsPrincipal user)
+    {
+        return user.Identities.Any(x => x.AuthenticationType == ApiKeyHandler.SchemeName);
+    }
+
+    private static Task WriteAsync(HttpResponse response, HttpStatusCode statusCode)
+    {
+        response.StatusCode = (int)statusCode;
+        return response.WriteAsync(statusCode.ToString());
+    }
+
     private sealed class RequireMemberAttribute : Attribute, IAuthorizationRequirementData
     {
         public IEnumerable<IAuthorizationRequirement> GetRequirements()
@@ -454,6 +594,32 @@ public sealed class McpToolsetAuthorizationTests
             }
 
             return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// Meets every requirement for some callers, as apps do for their administrators.
+    /// </summary>
+    private sealed class EverythingHandler(Func<ClaimsPrincipal, bool> isAllowedEverything) : IAuthorizationHandler
+    {
+        public Task HandleAsync(AuthorizationHandlerContext context)
+        {
+            foreach (var requirement in context.PendingRequirements.Where(_ => isAllowedEverything(context.User)).ToList())
+            {
+                context.Succeed(requirement);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class AppUser(ClaimsPrincipal user) : ClaimsPrincipal(user);
+
+    private sealed class AppUserTransformation : IClaimsTransformation
+    {
+        public Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
+        {
+            return Task.FromResult<ClaimsPrincipal>(new AppUser(principal));
         }
     }
 
