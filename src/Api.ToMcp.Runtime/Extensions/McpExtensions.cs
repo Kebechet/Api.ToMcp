@@ -80,7 +80,7 @@ public static class McpExtensions
         services.TryAddSingleton<McpToolScopes>();
         services.TryAddSingleton<McpToolsets>();
         services.TryAddSingleton<McpScopeChallenge>();
-        // McpAuthenticationHandler is not registered: it needs UrlEncoder, which only AddAuthentication registers, and a
+        // McpSignInHandler is not registered: it needs UrlEncoder, which only AddAuthentication registers, and a
         // host that validates its services on build, as in Development, would fail for an app without authentication.
         // AuthenticationHandlerProvider creates a scheme's handler with ActivatorUtilities when it is not registered.
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<AuthenticationOptions>, McpAuthenticationSetup>());
@@ -157,10 +157,11 @@ public static class McpExtensions
     /// Maps the MCP endpoint at the specified path. It refuses a tool's request, which carries
     /// <see cref="IMcpToolRequestFeature"/>, and with <see cref="UseMcpLoopPrevention"/> a request that carries the
     /// <c>X-MCP-Internal-Call</c> header too. With <see cref="McpScopeOptions.ResourceMetadata"/> set, it signs the caller in through the MCP SDK's
-    /// scheme, requires a signed-in caller who meets the app's default and fallback policies, answers a caller who is not
-    /// signed in with a <c>401</c> challenge that points to the protected resource metadata, and answers a tool call that
-    /// scope validation refuses with a scope challenge. With <paramref name="toolset"/>, it serves the tools of that toolset
-    /// only; map it once for each toolset, each at a pattern of its own.
+    /// scheme, requires a signed-in caller who meets the app's default and fallback policies and what is added to the
+    /// returned builder or the route group, answers a caller who is not signed in with a <c>401</c> challenge that points to
+    /// the protected resource metadata, and answers a tool call that scope validation refuses with a scope challenge. With
+    /// <paramref name="toolset"/>, it serves the tools of that toolset only; map it once for each toolset, each at a pattern
+    /// of its own.
     /// </summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="pattern">The URL pattern for the MCP endpoint.</param>
@@ -178,12 +179,14 @@ public static class McpExtensions
         if (toolset is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(toolset);
+
+            // Before the endpoint is mapped, so an app that handles the exception is not left with one that serves every tool.
+            endpoints.ServiceProvider.GetRequiredService<McpToolsets>().Serve(toolset, pattern);
         }
 
         var endpoint = endpoints.MapMcp(pattern);
         if (toolset is not null)
         {
-            endpoints.ServiceProvider.GetRequiredService<McpToolsets>().Serve(toolset, pattern);
             endpoint.WithMetadata(new McpEndpointToolset(toolset));
         }
 
@@ -201,15 +204,15 @@ public static class McpExtensions
                 : builder.RequestDelegate;
             builder.RequestDelegate = McpLoopPreventionMiddleware.RefuseInternalCalls(requestDelegate);
         });
-        if (isSignInDiscoverable)
+        if (isSignInDiscoverable && allowAnonymous)
         {
-            endpoint.RequireAuthorization(allowAnonymous
-                ? McpEndpointAuthorization.CreateAnonymousPolicy()
-                : McpEndpointAuthorization.CreateSignedInPolicy(endpoints.ServiceProvider.GetRequiredService<IHttpContextAccessor>()));
-            if (allowAnonymous)
-            {
-                WarnAboutAnonymousStatefulSessions(endpoints.ServiceProvider);
-            }
+            endpoint.RequireAuthorization(McpEndpointAuthorization.CreateAnonymousPolicy());
+            WarnAboutAnonymousStatefulSessions(endpoints.ServiceProvider);
+        }
+        else if (isSignInDiscoverable)
+        {
+            var httpContextAccessor = endpoints.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+            endpoint.Finally(builder => McpEndpointAuthorization.RequireSignIn(builder, httpContextAccessor));
         }
 
         if (allowAnonymous)

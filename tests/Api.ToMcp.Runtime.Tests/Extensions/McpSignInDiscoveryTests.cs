@@ -84,7 +84,7 @@ public class McpSignInDiscoveryTests
         var defaultChallengeScheme = await schemes.GetDefaultChallengeSchemeAsync();
 
         Assert.Equal([AppScheme, McpAuthenticationDefaults.AuthenticationScheme], allSchemes.Select(x => x.Name));
-        Assert.Equal(typeof(McpAuthenticationHandler), allSchemes.Last().HandlerType);
+        Assert.Equal(typeof(McpSignInHandler), allSchemes.Last().HandlerType);
         Assert.Equal(AppScheme, defaultAuthenticateScheme?.Name);
         Assert.Equal(AppScheme, defaultChallengeScheme?.Name);
     }
@@ -176,8 +176,9 @@ public class McpSignInDiscoveryTests
             Assert.Equal([McpAuthenticationDefaults.AuthenticationScheme], policy.AuthenticationSchemes);
             Assert.Contains(policy.Requirements, x => x is DenyAnonymousAuthorizationRequirement);
             Assert.Contains(policy.Requirements, x => x is McpAppPoliciesRequirement);
-            // RequireAuthorization adds a bare [Authorize] with the policy; it names no policy, role or scheme of its own.
-            Assert.All(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>(), x => Assert.True(x.Policy is null && x.Roles is null && x.AuthenticationSchemes is null));
+            // A bare [Authorize] comes with the policy; it names no policy, role or scheme of its own.
+            var authorizeData = Assert.Single(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());
+            Assert.True(authorizeData.Policy is null && authorizeData.Roles is null && authorizeData.AuthenticationSchemes is null);
             Assert.Empty(endpoint.Metadata.GetOrderedMetadata<IAllowAnonymous>());
         });
     }

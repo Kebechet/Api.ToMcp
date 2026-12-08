@@ -51,7 +51,7 @@ internal sealed class McpAuthenticationSetup : IPostConfigureOptions<Authenticat
             options.DefaultScheme = schemes[0].Name;
         }
 
-        options.AddScheme<McpAuthenticationHandler>(McpAuthenticationDefaults.AuthenticationScheme, McpAuthenticationDefaults.DisplayName);
+        options.AddScheme<McpSignInHandler>(McpAuthenticationDefaults.AuthenticationScheme, McpAuthenticationDefaults.DisplayName);
     }
 
     public void Configure(string? name, McpAuthenticationOptions options)
