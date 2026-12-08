@@ -46,6 +46,7 @@ The API starts at `https://localhost:56720`
 
 - **Swagger UI**: https://localhost:56720/swagger
 - **MCP Endpoint**: https://localhost:56720/mcp
+- **MCP Endpoint of the `catalog` toolset**: https://localhost:56720/mcp-catalog, which serves only the product and category tools. See [Toolsets](../README.md#toolsets).
 
 ## Generated MCP Tools
 

@@ -29,6 +29,7 @@ Api.ToMcp analyzes your existing ASP.NET Core controllers and Minimal API endpoi
 - **Tool annotations** - Every tool states its read-only, destructive, idempotent and open-world hints, derived from its scope and HTTP method
 - **Tool titles** - Every tool has a human-readable title for clients to show in place of its name, derived from the action name
 - **Attribute Control** - Use `[McpExpose]` and `[McpIgnore]` to fine-tune which endpoints are exposed
+- **Toolsets** - Serve named groups of tools at MCP endpoints of their own, so an assistant lists only the tools for its job
 - **Flexible Selection** - Choose between allowlist (`SelectedOnly`) or blocklist (`AllExceptExcluded`) modes
 - **Customizable Naming** - Configure tool naming format via `generator.json`
 - **In-Process API Calls** - A tool runs its API request through your app's own middleware pipeline inside the process, as a request the server receives: no socket, and no address to configure behind a reverse proxy
@@ -375,6 +376,64 @@ public Task<ActionResult> Delete(Guid id) { ... }
 
 On a controller, it excludes all of its actions, those it inherits included. It is inherited: on a base class, it excludes every controller that derives from it, and on an action, every override of it. It wins over `[McpExpose]`.
 
+### `[McpToolset]`
+
+Puts a tool in one or more named groups, each of which an MCP endpoint can serve on its own. See [Toolsets](#toolsets).
+
+```csharp
+[McpToolset("public", "admin")]
+public Task<Product> GetById(Guid id) { ... }
+```
+
+## Toolsets
+
+An MCP endpoint serves every tool. With toolsets, you split the tools into named groups and serve each at an address of its own, so an assistant lists only the tools for its job. That costs fewer tokens in every conversation, and the model picks the right tool more reliably.
+
+Name a tool's toolsets with `[McpToolset]`:
+
+```csharp
+[McpToolset("public")]
+public class OrdersController : ControllerBase
+{
+    [HttpGet("{id}")]                  // public, from the controller
+    public Task<Order> GetById(int id) { ... }
+
+    [HttpGet]
+    [McpToolset("public", "admin")]    // both
+    public Task<List<Order>> Search(string customer) { ... }
+
+    [HttpDelete("{id}")]
+    [McpToolset("admin")]              // admin only: it replaces the controller's
+    public Task<IActionResult> Cancel(int id) { ... }
+}
+```
+
+Then map an endpoint for each toolset:
+
+```csharp
+app.MapMcpEndpoint("mcp", toolset: "public");
+app.MapMcpEndpoint("mcp-admin", toolset: "admin").RequireAuthorization("AdminOnly");
+```
+
+- An endpoint **with** a toolset lists the tools of that toolset only, and answers a call to any other tool as a call to an unknown one.
+- An endpoint **without** a toolset serves every tool. A tool without a toolset is served only there.
+- `[McpToolset]` goes on a controller or an action, on a Minimal API handler or the class that declares it, and on a hand-written tool or its class. It is inherited, as `[McpExpose]` is. The action's own replaces the controller's, so `[McpToolset]` without a name takes an action out of its controller's toolsets.
+- It exposes nothing by itself. `generator.json`, `[McpExpose]` and `[McpIgnore]` still decide which actions get a tool.
+- Names are compared ignoring case. `MapMcpEndpoint` throws for a toolset no tool belongs to, so a mistyped name stops the app at startup. The startup log warns about a toolset that tools name and no endpoint serves.
+- Tools that a `WithListToolsHandler` of your own lists have no toolset and are served at every endpoint.
+
+⚠️ **A toolset is not a security boundary.** Whoever can reach an endpoint can list and call its tools, within what your API allows them. Protect the endpoint with a policy, as above: `MapMcpEndpoint` returns the endpoint's convention builder, so `RequireAuthorization`, `RequireRateLimiting` and `RequireCors` apply to that endpoint alone.
+
+⚠️ **Do not combine `allowAnonymous: true` with `RequireAuthorization`.** In ASP.NET Core anonymous access wins, and the policy is ignored without an error.
+
+⚠️ **Keep the default stateless session mode.** In a stateful mode, a session keeps the tools of the address it started at, and the SDK accepts its later requests at any other address, where the policy of the first is not checked.
+
+With [OAuth sign-in](#oauth-sign-in-claudeai-chatgpt-mcp-inspector), each endpoint is a resource of its own, with its metadata at its own path, such as `/.well-known/oauth-protected-resource/mcp-admin`:
+
+- Accept tokens for each of them: list every endpoint's URL in `TokenValidationParameters.ValidAudiences` instead of one `Audience`.
+- Leave `ResourceMetadata.Resource` unset, as one value cannot name every endpoint.
+- `scopes_supported` lists the scopes of all your tools, at every endpoint.
+
 ## Tool Descriptions
 
 Good descriptions matter for MCP — they're what the AI client reads to decide which tool to call and how to fill its arguments. Api.ToMcp pulls these from your existing XML doc comments automatically:
@@ -649,9 +708,10 @@ The MCP endpoint never lets in a caller your app's own authorization would refus
 
 - a caller signed in through the SDK's scheme, so even policies that allow anonymous callers do not turn sign-in off;
 - your app's default authorization policy;
-- your app's fallback policy, when it has one.
+- your app's fallback policy, when it has one;
+- any policy you chain to `MapMcpEndpoint`, as in `app.MapMcpEndpoint("mcp").RequireAuthorization("AdminOnly")`.
 
-Both policies come from your `IAuthorizationPolicyProvider` on each request, so a custom provider works as it does for the rest of the app. A policy that names its own authentication schemes is met only through them: a fallback tied to an API-key or certificate scheme still needs that credential, and the bearer token alone does not meet it. A policy that names none is met by the caller the SDK's scheme signed in. A caller the policies refuse gets `403`; one who is not signed in gets the SDK's `401` challenge.
+The default and fallback policies come from your `IAuthorizationPolicyProvider` on each request, so a custom provider works as it does for the rest of the app. A policy that names its own authentication schemes is met only through them: a fallback tied to an API-key or certificate scheme still needs that credential, and the bearer token alone does not meet it. A policy that names none is met by the caller the SDK's scheme signed in. A caller the policies refuse gets `403`; one who is not signed in gets the SDK's `401` challenge.
 
 The endpoint has to apply the two policies itself. ASP.NET Core applies the fallback policy only to endpoints without authorization metadata, and `[Authorize]` stops bringing in the default policy once a policy object is on the endpoint.
 
@@ -1053,7 +1113,7 @@ The Inspector negotiates protocol `2025-11-25` unless told otherwise, so a tool 
 
 ### Auth and scopes
 
-Every tool is listed, whatever the caller is allowed to do: scopes are checked when a tool is called, not when the list is built. To call tools behind auth, send the header your API expects; the generated tools forward it to the API call:
+Every tool the endpoint serves is listed, whatever the caller is allowed to do: scopes are checked when a tool is called, not when the list is built. To call tools behind auth, send the header your API expects; the generated tools forward it to the API call:
 
 ```bash
 npx @modelcontextprotocol/inspector@latest --cli http://localhost:5080/mcp --header "Authorization: Bearer <token>" --method tools/call --tool-name Products_GetAll
@@ -1085,6 +1145,7 @@ With [OAuth sign-in discovery](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) on
 - An action at `/mcp` or under it, in any letter case, such as `mcp/status`, is never exposed, not even with `[McpExpose]` (loop prevention). The generator compares whole segments from the start of the route, so `api/mcp`, `api/mcpservers` and `api/settings/mcp-status` get their tools: the MCP endpoint that `MapMcpEndpoint` maps refuses a tool's request wherever it is mapped (see [What the tool's request carries](#what-the-tools-request-carries)).
 - An action that is not `public` is skipped without a diagnostic, as is one MVC serves only for HTTP methods a tool does not send (`[HttpHead]`, `[HttpOptions]`, `[AcceptVerbs("HEAD")]`), for every method (a `[Route]` alone), or through conventional routing. Attributes derived from MVC's routing attributes, or implementing their interfaces, count like MVC's own; see [Controllers and Actions](#controllers-and-actions).
 - An action declared on a base controller is a tool of each concrete controller that inherits it, named after that controller (`Products_GetAll`, not `Crud_GetAll`); an abstract base class gets none. Classes and methods MVC does not serve get no tool, among them `[NonController]` classes, `[NonAction]` methods, overrides of `ToString`, `Equals` or `GetHashCode`, and the `IDisposable.Dispose` implementation. See [Controllers and Actions](#controllers-and-actions).
+- An endpoint mapped with a toolset lists only the tools whose `[McpToolset]` names it. See [Toolsets](#toolsets).
 - Tools that share a name are listed as one, as the MCP SDK keeps only one of them. The build warns with `MCP007`; see [Troubleshooting](#troubleshooting).
 - An `include` entry that names no controller or action, through a typo or a base controller's name, selects nothing. The build warns with `MCP008`; see [Troubleshooting](#troubleshooting).
 - An action whose route the generator cannot build, such as one with a route value no parameter fills, or whose request a tool cannot send, such as one that reads a form file or requires a header a tool never sets and its request does not carry, gets no tool. The build warns with `MCP009`; see [Troubleshooting](#troubleshooting).
@@ -1358,6 +1419,7 @@ public static class ProductsController_GetByIdTool
     [McpServerTool(Name = "Products_GetById", Title = "Get by id", UseStructuredContent = true, OutputSchemaType = typeof(global::DemoApi.Models.Product), ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [global::Api.ToMcp.Runtime.McpGeneratedTool(IsOutputNullable = false)]
     [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Read)]
+    [global::Api.ToMcp.Abstractions.McpToolset("catalog")]
     [Description("Gets a product by its unique identifier.")]
     public static async Task<object> InvokeAsync(
         IMcpHttpInvoker invoker,
@@ -1375,9 +1437,22 @@ public static class ProductsController_GetByIdTool
 }
 ```
 
-On success `McpStructuredOutput.FromResult` returns the parsed body, which the SDK sends as structured content; on an error it returns the invoker's `CallToolResult` unchanged. A route value that would change the URL's path, empty where the route needs one, `.` or `..`, returns an error result before the API is called, as [Required and optional arguments](#required-and-optional-arguments) describes. `[McpGeneratedTool]` is for `AddMcpTools`, which builds the output schema from it. `[McpRequiredScope]` names the scope the tool passes to `BeforeInvokeAsync`, which [OAuth sign-in discovery](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) reads before the tool runs; every generated tool has it. A tool without an output schema returns the invoker's `CallToolResult` directly, as `Task<CallToolResult>`.
+On success `McpStructuredOutput.FromResult` returns the parsed body, which the SDK sends as structured content; on an error it returns the invoker's `CallToolResult` unchanged. A route value that would change the URL's path, empty where the route needs one, `.` or `..`, returns an error result before the API is called, as [Required and optional arguments](#required-and-optional-arguments) describes. `[McpGeneratedTool]` is for `AddMcpTools`, which builds the output schema from it. `[McpRequiredScope]` names the scope the tool passes to `BeforeInvokeAsync`, which [OAuth sign-in discovery](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) reads before the tool runs; every generated tool has it. `[McpToolset]` carries over the [toolsets](#toolsets) of the action or its controller, if any. A tool without an output schema returns the invoker's `CallToolResult` directly, as `Task<CallToolResult>`.
 
 The tool's arguments keep the names of the action's parameters, as MCP passes them by name. The tool's own parameters and variables, `invoker`, `cancellationToken`, `route`, `queryParts`, `bodyJson`, `headers`, `formParts`, `request` and `route<name>` for each route value, give way to them: one that an action parameter already has gets a number, such as `route2`, and a type the tool refers to, `System`, `JsonSerializer` or `McpScope`, is written as `global::...` when a parameter has its name.
+
+## Migrating from 3.x
+
+`MapMcpEndpoint` returns the MCP endpoint's `IEndpointConventionBuilder` instead of the route builder it was called on, so you can chain `RequireAuthorization` and the like to it. `app.MapMcpEndpoint("mcp");` compiles as before. Only code that chained another `Map` call to it has to change:
+
+```csharp
+// 3.x
+app.MapMcpEndpoint("mcp").MapControllers();
+
+// 4.x
+app.MapMcpEndpoint("mcp");
+app.MapControllers();
+```
 
 ## Migrating from 2.x
 
