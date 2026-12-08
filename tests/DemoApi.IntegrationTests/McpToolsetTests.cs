@@ -1,4 +1,4 @@
-using System.Reflection;
+using System.Net;
 using Api.ToMcp.Abstractions;
 using Api.ToMcp.Runtime;
 using Api.ToMcp.Tests.Shared;
@@ -108,24 +108,72 @@ public sealed class McpToolsetTests
     }
 
     [Fact]
-    public async Task EndpointsMappedInUseEndpoints_ListTheToolsOfTheirToolsets()
+    public async Task AnAppThatMapsItsEndpointsWhenTheWebHostStarts_ListsTheToolsOfItsToolset_AndWarnsAboutTheOther()
+    {
+        // As an app with a Startup class does, after the startup check has started.
+        var logs = new List<(LogLevel Level, string Message)>();
+        using var host = BuildStartupHost(PublicToolset, logs);
+        await host.StartAsync();
+        await using var client = await ConnectAsync(host, "/mcp");
+
+        Assert.Equal([ToolsetTools.Public, ToolsetTools.Shared], await ListAsync(client));
+        var warning = Assert.Single(logs, x => x.Level == LogLevel.Warning);
+        Assert.StartsWith("No MCP endpoint serves the toolset 'admin'", warning.Message);
+    }
+
+    [Fact]
+    public async Task AnAppThatMapsItsEndpointsWhenTheWebHostStarts_DoesNotStart_WithAToolsetNoToolBelongsTo()
+    {
+        using var host = BuildStartupHost("amdin", []);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync());
+
+        Assert.StartsWith("No MCP tool belongs to the toolset 'amdin'", exception.Message);
+    }
+
+    [Fact]
+    public async Task AToolMethodAClassInherits_IsInTheToolsetOfThatClass_NotOfTheClassThatDeclaresIt()
+    {
+        await using var app = await StartAsync(MapPublicAndAdmin, services => AddInheritedTools(services));
+        await using var publicClient = await ConnectAsync(app, "/mcp");
+        await using var adminClient = await ConnectAsync(app, "/mcp-admin");
+
+        Assert.Contains(PublicToolsBase.Inherited, await ListAsync(adminClient));
+        Assert.DoesNotContain(PublicToolsBase.Inherited, await ListAsync(publicClient));
+    }
+
+    [Fact]
+    public async Task AToolMethodAClassInherits_IsInTheToolsetOfItsOwn_WhenItNamesOne()
+    {
+        await using var app = await StartAsync(MapPublicAndAdmin, services => AddInheritedTools(services));
+        await using var publicClient = await ConnectAsync(app, "/mcp");
+        await using var adminClient = await ConnectAsync(app, "/mcp-admin");
+
+        Assert.Contains(PublicToolsBase.InheritedPublic, await ListAsync(publicClient));
+        Assert.DoesNotContain(PublicToolsBase.InheritedPublic, await ListAsync(adminClient));
+    }
+
+    [Fact]
+    public async Task AToolWithMetadataOfItsOwn_IsInTheToolsetThatNames()
+    {
+        await using var app = await StartAsync(MapPublicAndAdmin, services => services.AddSingleton(
+            McpServerTool.Create(() => "", new McpServerToolCreateOptions { Name = "lambda_tool", Metadata = [new McpToolsetAttribute(AdminToolset)] })));
+        await using var publicClient = await ConnectAsync(app, "/mcp");
+        await using var adminClient = await ConnectAsync(app, "/mcp-admin");
+
+        Assert.Contains("lambda_tool", await ListAsync(adminClient));
+        Assert.DoesNotContain("lambda_tool", await ListAsync(publicClient));
+    }
+
+    [Fact]
+    public async Task MapMcpEndpoint_MapsNothing_WhenItThrows()
     {
         await using var app = await StartAsync(x =>
-        {
-            x.UseRouting();
-#pragma warning disable ASP0014 // An app with a Startup class maps its endpoints this way.
-            x.UseEndpoints(endpoints =>
-            {
-                endpoints.MapMcpEndpoint("mcp", toolset: PublicToolset);
-                endpoints.MapMcpEndpoint("mcp-all");
-            });
-#pragma warning restore ASP0014
-        });
-        await using var publicClient = await ConnectAsync(app, "/mcp");
-        await using var allClient = await ConnectAsync(app, "/mcp-all");
+            Assert.Throws<InvalidOperationException>(() => x.MapMcpEndpoint("mcp", toolset: "amdin")));
 
-        Assert.Equal([ToolsetTools.Public, ToolsetTools.Shared], await ListAsync(publicClient));
-        Assert.Equal(ToolsetTools.AllNames, await ListAsync(allClient));
+        using var response = await app.GetTestClient().PostAsync("/mcp", content: null);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
     [Fact]
@@ -189,7 +237,7 @@ public sealed class McpToolsetTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(x => x.MapMcpEndpoint("mcp-admin", toolset: "amdin")));
 
         Assert.Equal(
-            "No MCP tool belongs to the toolset 'amdin' that MapMcpEndpoint(\"mcp-admin\") serves. The tools' toolsets are: admin, public. Fix the name, or mark tools with [McpToolset(\"amdin\")]. The attribute gives an action no tool by itself: generator.json or [McpExpose] has to select it.",
+            "No MCP tool belongs to the toolset 'amdin' that MapMcpEndpoint(\"mcp-admin\") serves. The tools' toolsets are: admin, public. Fix the name, or mark tools with [McpToolset(\"amdin\")]. The attribute gives an action no tool by itself: generator.json or [McpExpose] has to select it. Of tools that share a name, the MCP SDK keeps only one.",
             exception.Message);
     }
 
@@ -199,7 +247,7 @@ public sealed class McpToolsetTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(x => x.MapMcpEndpoint("mcp", toolset: PublicToolset), toolMethods: [nameof(ToolsetTools.RunLoose)]));
 
         Assert.Equal(
-            "No MCP tool belongs to the toolset 'public' that MapMcpEndpoint(\"mcp\") serves. No tool names a toolset. Mark tools with [McpToolset(\"public\")]. The attribute gives an action no tool by itself: generator.json or [McpExpose] has to select it.",
+            "No MCP tool belongs to the toolset 'public' that MapMcpEndpoint(\"mcp\") serves. No tool names a toolset. Mark tools with [McpToolset(\"public\")]. The attribute gives an action no tool by itself: generator.json or [McpExpose] has to select it. Of tools that share a name, the MCP SDK keeps only one.",
             exception.Message);
     }
 
@@ -281,7 +329,38 @@ public sealed class McpToolsetTests
         return app;
     }
 
-    private static async Task<McpClient> ConnectAsync(WebApplication app, string path, string? protocolVersion = null)
+    /// <summary>
+    /// Adds the tools as <c>AddMcpTools</c> does, which finds a tool's method on the class that inherits it.
+    /// </summary>
+    private static void AddInheritedTools(IServiceCollection services)
+    {
+        foreach (var methodName in new[] { nameof(AdminTools.RunInherited), nameof(AdminTools.RunInheritedPublic) })
+        {
+            var method = typeof(AdminTools).GetMethod(methodName)!;
+            services.AddSingleton(McpServerTool.Create(method, _ => new AdminTools(), new McpServerToolCreateOptions()));
+        }
+    }
+
+    private static IHost BuildStartupHost(string toolset, List<(LogLevel Level, string Message)> logs)
+    {
+        return new HostBuilder()
+            .ConfigureLogging(logging => logging.AddProvider(new ListLoggerProvider(logs)))
+            .ConfigureWebHost(webHost => webHost
+                .UseTestServer()
+                .ConfigureServices(services =>
+                {
+                    services.AddRouting();
+                    services.AddMcpTools(typeof(McpToolsetAttribute).Assembly);
+                    foreach (var methodName in ToolsetTools.MethodNames)
+                    {
+                        services.AddSingleton(ToolsetTools.Create(methodName));
+                    }
+                })
+                .Configure(app => app.UseRouting().UseEndpoints(endpoints => endpoints.MapMcpEndpoint("mcp", toolset: toolset))))
+            .Build();
+    }
+
+    private static async Task<McpClient> ConnectAsync(IHost app, string path, string? protocolVersion = null)
     {
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions { Endpoint = new Uri("http://localhost" + path), TransportMode = HttpTransportMode.StreamableHttp },
@@ -360,5 +439,24 @@ public sealed class McpToolsetTests
             [McpToolset]
             public static string RunLooseByMethod() => LooseByMethod;
         }
+    }
+
+    [McpToolset(PublicToolset)]
+    private abstract class PublicToolsBase
+    {
+        public const string Inherited = "inherited_tool";
+        public const string InheritedPublic = "inherited_public_tool";
+
+        [McpServerTool(Name = Inherited)]
+        public string RunInherited() => Inherited;
+
+        [McpServerTool(Name = InheritedPublic)]
+        [McpToolset(PublicToolset)]
+        public string RunInheritedPublic() => InheritedPublic;
+    }
+
+    [McpToolset(AdminToolset)]
+    private sealed class AdminTools : PublicToolsBase
+    {
     }
 }

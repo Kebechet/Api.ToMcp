@@ -6,7 +6,7 @@ namespace DemoApi.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[McpToolset("catalog")]
+[McpToolset(DemoMcp.CatalogToolset)]
 public class ProductsController : ControllerBase
 {
     private static readonly List<Product> _products = new()

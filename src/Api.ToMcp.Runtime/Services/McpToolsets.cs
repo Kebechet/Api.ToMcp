@@ -1,3 +1,4 @@
+using System.Reflection;
 using Api.ToMcp.Abstractions;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore;
@@ -40,7 +41,7 @@ internal sealed class McpToolsets
                 ? $"The tools' toolsets are: {string.Join(", ", toolNamesByToolset.Keys)}. Fix the name, or mark"
                 : "No tool names a toolset. Mark";
             throw new InvalidOperationException(
-                $"No MCP tool belongs to the toolset '{toolset}' that {nameof(McpExtensions.MapMcpEndpoint)}(\"{pattern}\") serves. {fix} tools with [McpToolset(\"{toolset}\")]. The attribute gives an action no tool by itself: generator.json or [McpExpose] has to select it.");
+                $"No MCP tool belongs to the toolset '{toolset}' that {nameof(McpExtensions.MapMcpEndpoint)}(\"{pattern}\") serves. {fix} tools with [McpToolset(\"{toolset}\")]. The attribute gives an action no tool by itself: generator.json or [McpExpose] has to select it. Of tools that share a name, the MCP SDK keeps only one.");
         }
 
         if (_servedToolsets.Count == 0)
@@ -118,10 +119,17 @@ internal sealed class McpToolsets
 
     /// <summary>
     /// The SDK lists the attributes of a tool's class before those of its method, so the last one is the method's own, if
-    /// it has one.
+    /// it has one. Its class is the one that declares the method, so for a method the tool's class inherits, the class's own
+    /// attribute is read here.
     /// </summary>
     private static IReadOnlyList<string> GetToolsets(McpServerTool tool)
     {
+        var method = tool.Metadata.OfType<MethodInfo>().FirstOrDefault();
+        if (method is not null && method.ReflectedType != method.DeclaringType && !method.IsDefined(typeof(McpToolsetAttribute)))
+        {
+            return method.ReflectedType?.GetCustomAttribute<McpToolsetAttribute>()?.Names ?? [];
+        }
+
         return tool.Metadata.OfType<McpToolsetAttribute>().LastOrDefault()?.Names ?? [];
     }
 }

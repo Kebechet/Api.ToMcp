@@ -6,7 +6,7 @@ namespace DemoApi.Controllers;
 /// <summary>
 /// Declares no action: it serves the GetAll it inherits, at GET /api/categories.
 /// </summary>
-[McpToolset("catalog")]
+[McpToolset(DemoMcp.CatalogToolset)]
 public class CategoriesController : ListControllerBase<Category>
 {
     private static readonly List<Category> _categories = new()

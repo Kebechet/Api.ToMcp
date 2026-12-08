@@ -23,7 +23,6 @@ public static class DemoAuth
     private const char AddressSeparator = ';';
     private const char PathSeparator = '/';
     private const string DefaultAddress = "http://localhost:5000";
-    private const string McpPath = "/mcp";
     private const string ScopeClaim = "scope";
     private const string SubjectClaim = "sub";
     private const string ScopeSeparator = " ";
@@ -48,7 +47,7 @@ public static class DemoAuth
     }
 
     /// <summary>
-    /// JWT bearer authentication for tokens issued to the MCP endpoint, scope validation, and the protected resource
+    /// JWT bearer authentication for tokens issued to either MCP endpoint, scope validation, and the protected resource
     /// metadata, which names the demo itself as the authorization server.
     /// </summary>
     public static void AddDemoAuth(this WebApplicationBuilder builder)
@@ -61,7 +60,7 @@ public static class DemoAuth
                 options.TokenValidationParameters = new TokenValidationParameters
                 {
                     ValidIssuer = address,
-                    ValidAudience = address + McpPath,
+                    ValidAudiences = [address + DemoMcp.Path, address + DemoMcp.CatalogPath],
                     IssuerSigningKey = SigningKey
                 };
             });
@@ -106,7 +105,7 @@ public static class DemoAuth
         var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = address,
-            Audience = address + McpPath,
+            Audience = address + DemoMcp.Path,
             Claims = new Dictionary<string, object> { [ScopeClaim] = scope, [SubjectClaim] = DemoUser },
             Expires = DateTime.UtcNow.Add(TokenLifetime),
             SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)

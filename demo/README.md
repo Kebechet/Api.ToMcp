@@ -129,7 +129,7 @@ DemoAuth__Enabled=true dotnet run --project demo/DemoApi --urls http://127.0.0.1
 
 It sets up, in `DemoAuth.cs`:
 
-- JWT bearer authentication for tokens whose issuer is the demo's address and whose audience is its MCP endpoint, `http://127.0.0.1:5303/mcp`;
+- JWT bearer authentication for tokens whose issuer is the demo's address and whose audience is one of its MCP endpoints, `http://127.0.0.1:5303/mcp` or `http://127.0.0.1:5303/mcp-catalog`;
 - `ScopeNames` `mcp:read`, `mcp:write` and `mcp:delete`, and a `ClaimToScopeMapper` that reads the token's `scope` claim;
 - `ResourceMetadata`, whose authorization server is the demo's own address;
 - in Development only, `POST /dev/token?scope=...`, which returns a token valid for an hour.

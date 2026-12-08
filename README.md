@@ -415,22 +415,22 @@ app.MapMcpEndpoint("mcp", toolset: "public");
 app.MapMcpEndpoint("mcp-admin", toolset: "admin").RequireAuthorization("AdminOnly");
 ```
 
-- An endpoint **with** a toolset lists the tools of that toolset only, and answers a call to any other tool as a call to an unknown one.
+- An endpoint **with** a toolset lists and runs the tools of that toolset only.
 - An endpoint **without** a toolset serves every tool. A tool without a toolset is served only there.
 - `[McpToolset]` goes on a controller or an action, on a Minimal API handler or the class that declares it, and on a hand-written tool or its class. It is inherited, as `[McpExpose]` is. The action's own replaces the controller's, so `[McpToolset]` without a name takes an action out of its controller's toolsets.
 - It exposes nothing by itself. `generator.json`, `[McpExpose]` and `[McpIgnore]` still decide which actions get a tool.
-- Names are compared ignoring case. `MapMcpEndpoint` throws for a toolset no tool belongs to, so a mistyped name stops the app at startup. The startup log warns about a toolset that tools name and no endpoint serves.
-- Tools that a `WithListToolsHandler` of your own lists have no toolset and are served at every endpoint.
+- Names are compared ignoring case. `MapMcpEndpoint` throws for a toolset no tool belongs to, so a mistyped name stops the app at startup. Once an endpoint has a toolset, the startup log warns about every toolset that tools name and no endpoint serves.
+- Prompts, resources and the tools a `WithListToolsHandler` of your own lists have no toolset and are served at every endpoint.
 
 ⚠️ **A toolset is not a security boundary.** Whoever can reach an endpoint can list and call its tools, within what your API allows them. Protect the endpoint with a policy, as above: `MapMcpEndpoint` returns the endpoint's convention builder, so `RequireAuthorization`, `RequireRateLimiting` and `RequireCors` apply to that endpoint alone.
 
 ⚠️ **Do not combine `allowAnonymous: true` with `RequireAuthorization`.** In ASP.NET Core anonymous access wins, and the policy is ignored without an error.
 
-⚠️ **Keep the default stateless session mode.** In a stateful mode, a session keeps the tools of the address it started at, and the SDK accepts its later requests at any other address, where the policy of the first is not checked.
+⚠️ **Keep the default stateless session mode.** In a stateful mode, a session keeps the tools of the address it started at, and the SDK accepts its later requests at any other address, where the policy of the first is not checked. Sessions also no longer share one tool list once an endpoint has a toolset, so a tool you add to it while the app runs does not appear at any endpoint.
 
 With [OAuth sign-in](#oauth-sign-in-claudeai-chatgpt-mcp-inspector), each endpoint is a resource of its own, with its metadata at its own path, such as `/.well-known/oauth-protected-resource/mcp-admin`:
 
-- Accept tokens for each of them: list every endpoint's URL in `TokenValidationParameters.ValidAudiences` instead of one `Audience`.
+- Accept tokens for each of them: list every endpoint's URL in `TokenValidationParameters.ValidAudiences` instead of one `Audience`. A token for one endpoint is then accepted at all of them, so what keeps a caller out of an endpoint is its policy.
 - Leave `ResourceMetadata.Resource` unset, as one value cannot name every endpoint.
 - `scopes_supported` lists the scopes of all your tools, at every endpoint.
 
@@ -709,11 +709,11 @@ The MCP endpoint never lets in a caller your app's own authorization would refus
 - a caller signed in through the SDK's scheme, so even policies that allow anonymous callers do not turn sign-in off;
 - your app's default authorization policy;
 - your app's fallback policy, when it has one;
-- any policy you chain to `MapMcpEndpoint`, as in `app.MapMcpEndpoint("mcp").RequireAuthorization("AdminOnly")`.
+- the policies you add to it, as in `app.MapMcpEndpoint("mcp").RequireAuthorization("AdminOnly")`, or to its route group.
 
-The default and fallback policies come from your `IAuthorizationPolicyProvider` on each request, so a custom provider works as it does for the rest of the app. A policy that names its own authentication schemes is met only through them: a fallback tied to an API-key or certificate scheme still needs that credential, and the bearer token alone does not meet it. A policy that names none is met by the caller the SDK's scheme signed in. A caller the policies refuse gets `403`; one who is not signed in gets the SDK's `401` challenge.
+The policies come from your `IAuthorizationPolicyProvider` on each request, so a custom provider works as it does for the rest of the app. A policy that names its own authentication schemes is met only through them: one tied to an API-key or certificate scheme still needs that credential, and the bearer token alone does not meet it. A policy that names none is met by the caller the SDK's scheme signed in. Several policies you add count as one, as on any ASP.NET Core endpoint: the schemes any of them names sign the caller in for all of them. A caller the policies refuse gets `403`; one who is not signed in gets the SDK's `401` challenge.
 
-The endpoint has to apply the two policies itself. ASP.NET Core applies the fallback policy only to endpoints without authorization metadata, and `[Authorize]` stops bringing in the default policy once a policy object is on the endpoint.
+The endpoint has to apply these policies itself. ASP.NET Core applies the fallback policy only to endpoints without authorization metadata, and `[Authorize]` stops bringing in the default policy once a policy object is on the endpoint. And as it merges the policies you add with the endpoint's own, a bearer token alone would meet one tied to an API key.
 
 The rest of your app's authentication stays as it was: its default and challenge schemes do not change, and an app with a single scheme and no default keeps that scheme as its default after the SDK's scheme is added. Your API's endpoints still answer a missing token with their own `401`. An app with no scheme of its own gets no SDK scheme either, so it cannot become the default of the whole app; the MCP endpoint then fails, and the startup log says why. Do not also call the SDK's `AddAuthentication().AddMcp()`: `AddMcpTools` adds that scheme.
 
@@ -1443,7 +1443,7 @@ The tool's arguments keep the names of the action's parameters, as MCP passes th
 
 ## Migrating from 3.x
 
-`MapMcpEndpoint` returns the MCP endpoint's `IEndpointConventionBuilder` instead of the route builder it was called on, so you can chain `RequireAuthorization` and the like to it. `app.MapMcpEndpoint("mcp");` compiles as before. Only code that chained another `Map` call to it has to change:
+`MapMcpEndpoint` returns the MCP endpoint's `IEndpointConventionBuilder` instead of the route builder it was called on, so you can chain `RequireAuthorization` and the like to it. `app.MapMcpEndpoint("mcp");` compiles as before. Only code that used the returned route builder, to chain another `Map` call or to return it, has to change:
 
 ```csharp
 // 3.x
