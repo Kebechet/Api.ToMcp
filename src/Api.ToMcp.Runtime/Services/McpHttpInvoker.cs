@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Mime;
 using System.Text;
@@ -127,10 +128,7 @@ public sealed class McpHttpInvoker : IMcpHttpRequestInvoker
             }
         }
 
-        var url = caller is not null && caller.Request.Host.HasValue
-            ? BuildInProcessUrl(caller.Request, request.Route)
-            : BuildUrl(request.Route);
-
+        var url = BuildUrl(caller, request.Route);
         using var message = new HttpRequestMessage(request.Method, url);
         ConfigureRequest(message);
         AddHeaders(message, request.Headers);
@@ -145,6 +143,38 @@ public sealed class McpHttpInvoker : IMcpHttpRequestInvoker
 
         using var response = await SendInProcessAsync(message, caller, ct);
         return await HandleResponse(response, ct);
+    }
+
+    /// <summary>
+    /// Sends the probe's request as the one of a tool call that came in the same MCP request.
+    /// </summary>
+    internal async Task SendAsync(ToolRequestHeaderProbe probe, CancellationToken ct)
+    {
+        var caller = _httpContextAccessor.HttpContext;
+        using var message = new HttpRequestMessage(HttpMethod.Get, BuildUrl(caller, ToolRehearsal.PathSegment));
+        ConfigureRequest(message);
+        probe.SendWith(message);
+
+        using var response = await SendInProcessAsync(message, caller, ct);
+    }
+
+    /// <summary>
+    /// Sends the app the rehearsal's request, with the headers of a tool call's, and returns the status the app answered
+    /// with.
+    /// </summary>
+    internal async Task<HttpStatusCode> SendAsync(ToolRehearsal rehearsal, IEnumerable<KeyValuePair<string, string[]>> headers, CancellationToken ct)
+    {
+        var caller = _httpContextAccessor.HttpContext;
+        using var message = new HttpRequestMessage(rehearsal.Method, BuildUrl(caller, rehearsal.Path));
+        foreach (var (name, values) in headers)
+        {
+            message.Headers.TryAddWithoutValidation(name, values);
+        }
+
+        rehearsal.SendWith(message);
+
+        using var response = await SendWithoutTheClientAsync(message, caller, ct);
+        return response.StatusCode;
     }
 
     /// <summary>
@@ -304,12 +334,15 @@ public sealed class McpHttpInvoker : IMcpHttpRequestInvoker
     }
 
     /// <summary>
-    /// The route at the provider's address, which names a request outside an MCP request, or under one without a host, to
-    /// the app. The request runs in process like any other, so the address is never called.
+    /// The route at the address of the MCP request. Outside an MCP request, or under one without a host, it is at the
+    /// provider's, which only names the request to the app: it runs in process like any other, so the address is never
+    /// called.
     /// </summary>
-    private string BuildUrl(string route)
+    private string BuildUrl(HttpContext? caller, string route)
     {
-        return _baseUrlProvider.GetBaseUrl() + NormalizeRoute(route);
+        return caller is not null && caller.Request.Host.HasValue
+            ? BuildInProcessUrl(caller.Request, route)
+            : _baseUrlProvider.GetBaseUrl() + NormalizeRoute(route);
     }
 
     /// <summary>
