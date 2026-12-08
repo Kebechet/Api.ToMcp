@@ -804,9 +804,9 @@ The request is addressed as the MCP request was:
 | | |
 |---|---|
 | Scheme, host and path base | The MCP request's, as your app saw them after its forwarded-headers middleware, so the app routes, filters and redirects the tool's request as it did the MCP request. The part of the path base that `Map` or `UsePathBase` took from the MCP request's path is put back in front of the path, so the request takes the same branch; one from `X-Forwarded-Prefix` or the IIS application stays its path base |
-| Connection | The MCP request's: the client's address and port, the server's, and the client certificate |
+| Connection | The MCP request's: the client's address and port, the server's, the client certificate, and a [Windows sign-in](#windows-sign-in) |
 | Method, path, query string and body | The tool's: a JSON body, or the `[FromForm]` arguments as a form; see [Where each argument is sent](#where-each-argument-is-sent) |
-| Headers | `Authorization`, copied from the MCP request, `X-MCP-Internal-Call: true`, and the `[FromHeader]` arguments, then the `DefaultRequestHeaders` of the invoker's `HttpClient` and what its message handlers set; see [What the tool's request carries](#what-the-tools-request-carries). Behind IIS out of process, also the MCP request's `MS-ASPNETCORE-TOKEN`; see [Under IIS](#under-iis) |
+| Headers | `Authorization`, copied from the MCP request unless it is a [Windows sign-in](#windows-sign-in), `X-MCP-Internal-Call: true`, and the `[FromHeader]` arguments, then the `DefaultRequestHeaders` of the invoker's `HttpClient` and what its message handlers set; see [What the tool's request carries](#what-the-tools-request-carries). Behind IIS out of process, also the MCP request's `MS-ASPNETCORE-TOKEN`; see [Under IIS](#under-iis) |
 
 It gets its own `HttpContext`, `RequestServices` scope and `TraceIdentifier`, and starts in an execution context of its own, as a request the server receives does. It also gets what ASP.NET Core's hosting gives such a request, through hosting's own instruments: the log entries `Request starting` and `Request finished`, a server span of its own, a child of the tool call's `Activity`, and its place in the metrics `http.server.request.duration` and `http.server.active_requests`. Each marks it with `api_to_mcp.tool_request`, so dashboards and log searches count it with no change and can still tell it apart; see [Correlating Tool Calls with API Logs](#correlating-tool-calls-with-api-logs). The server's checks of a connection, such as Kestrel's connection middleware, its connection limits and the TLS handshake, do not apply: the request runs on the MCP request's connection, which already passed them. Native IIS modules do not run for it, and the Windows user IIS authenticated does not reach it; see [Under IIS](#under-iis). Hosting's `EventSource` counters, such as `total-requests` in `dotnet-counters`, do not count it. The server's limits of a single request do apply, as [below](#the-servers-limits); a request they refuse gets no hosting log, span or metric, as Kestrel's refusal gets none.
 
@@ -885,6 +885,31 @@ The tool's request is an HTTP/1.1 request, as `HttpContext.Request.Protocol` tel
 A request at a limit passes. One that is a byte or a header over is answered before the app sees it, as Kestrel answers it, without a body: `414` for the request line and `431` for the headers. The tool returns `HTTP 414: URI Too Long` or `HTTP 431: Request Header Fields Too Large` as its error result, and the refusal is logged at `Debug`, the level Kestrel logs its own at, under the category `Api.ToMcp.Runtime.Services.InProcessApiPipeline`.
 
 The body is held to the server's `MaxRequestBodySize` unless an action's `[RequestSizeLimit]` or `[DisableRequestSizeLimit]` sets another limit for it. Reading a larger body throws a `BadHttpRequestException`, which is answered `413` unless the app handles it.
+
+### Windows sign-in
+
+With ASP.NET Core's `AddNegotiate()` on Kestrel, a tool runs as the Windows user who signed in to the MCP endpoint. The sign-in belongs to the connection, which the tool's request shares. The `Negotiate` token itself is not copied, as it works only once.
+
+⚠️ **The MCP endpoint has to require sign-in**, or nothing asks the client to sign in: tools that need it stay hidden, and their calls get `401`. It does if your app has a fallback policy that requires sign-in. Otherwise, map it in a group that does:
+
+```csharp
+app.MapGroup("").RequireAuthorization().MapMcpEndpoint("mcp");
+```
+
+If Negotiate is not your default scheme, name it: `RequireAuthorization(new AuthorizeAttribute { AuthenticationSchemes = NegotiateDefaults.AuthenticationScheme })`.
+
+⚠️ **Do not use it behind a proxy that sends the requests of several users over one connection.** Your app would take one user for another.
+
+- **NTLM** needs nothing else.
+- **Kerberos** signs in each request on its own, so a tool that requires sign-in gets `401` and is not listed, until your app keeps the sign-in for the connection:
+
+  ```csharp
+  builder.Services.AddAuthentication(NegotiateDefaults.AuthenticationScheme)
+      .AddNegotiate(options => options.PersistKerberosCredentials = true);
+  ```
+- **A tool called outside an MCP request** has no connection, so no user.
+
+⚠️ A browser signs in to Windows by itself, for any page that asks. Other sites cannot call the MCP endpoint as your user, as long as your CORS policy does not let them in.
 
 ### Under IIS
 
@@ -979,7 +1004,7 @@ A tool call reaches your API as two requests: the MCP client's `POST /mcp`, and 
 
 | Header | Where it comes from |
 |---|---|
-| `Authorization` | Copied from the MCP request, when it parses as an authentication header |
+| `Authorization` | Copied from the MCP request, when it parses as an authentication header, except a `Negotiate` token; see [Windows sign-in](#windows-sign-in) |
 | `X-MCP-Internal-Call: true` | Added by the invoker, so that with `UseMcpLoopPrevention` a tool's request to any path under `/mcp` is refused; see below |
 | The action's `[FromHeader]` headers | The tool's arguments; see [Where each argument is sent](#where-each-argument-is-sent) |
 | `Accept-Language` | With a form, when the MCP request ran `UseRequestLocalization`: the culture it picked for the MCP request, which the tool writes the form's numbers and dates in, so that the app reads the form in it; see [Limitations](#limitations). Such a tool's request also runs in the MCP request's UI language, while a tool's request without a form runs in the app's default |
@@ -1353,7 +1378,7 @@ Suppress one with `<NoWarn>$(NoWarn);MCP100</NoWarn>`. To keep one a warning whi
 - `a message handler of the HttpClient ... failed, or did not pass the request on`: the message handlers you added to the invoker's client run once for each list, and one of them threw or answered the request itself.
 
 **Tool calls return `401`/`403`.**
-- Auth forwarding only works when the MCP request itself carries an `Authorization` header — it is forwarded to the API call verbatim. The API call also carries the MCP request's client certificate; cookies are never forwarded.
+- Auth forwarding only works when the MCP request itself carries an `Authorization` header — it is forwarded to the API call verbatim. The API call also carries the MCP request's client certificate and [Windows sign-in](#windows-sign-in); cookies are never forwarded.
 - When scope validation is enabled, the request must be authenticated and the mapped scope must cover the tool's required scope (`Read`/`Write`/`Delete`).
 
 **Tool calls return `429`, or `503`, from a rate limiter.**
@@ -1499,6 +1524,8 @@ The tool's arguments keep the names of the action's parameters, as MCP passes th
 - **An invoker of your own that signs the API request in as someone else.** The list goes by the caller of the MCP endpoint, so that caller needs the access themselves to see the tools.
 - ⚠️ **Middleware, authorization handlers and filters that do something about each request**, such as to write an audit log or lock an account after refusals. They now also run for each tool whenever a client lists the tools, and have to leave those requests out with `IsMcpToolListing()`; see [How a rule is checked](#how-a-rule-is-checked).
 - **A library with generated tools.** Rebuild it with 4.0; tools generated by an older version are not listed.
+- **`AddNegotiate()`.** In 3.x, every tool call got `HTTP 500`. Now a tool runs as the caller's Windows user; see [Windows sign-in](#windows-sign-in).
+- **An authentication handler of your own that reads `Negotiate` tokens.** A tool's request no longer carries the caller's.
 - **`EnableEndpointRouting = false`, as `app.UseMvc()` needs.** Such an app lists no generated tools. Remove the setting, and replace `app.UseMvc()` with `app.MapControllers()`.
 
 ## Migrating from 2.x
