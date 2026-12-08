@@ -498,6 +498,22 @@ public class DemoApiE2ETests : IClassFixture<WebApplicationFactory<Program>>
     }
 
     [Fact]
+    public async Task McpProtocol_AToolsetsEndpoint_ServesTheGeneratedToolsOfItsControllersOnly()
+    {
+        // https://github.com/Kebechet/Api.ToMcp/issues/71
+        await using var client = await ConnectMcpClientAsync(path: "/mcp-catalog");
+
+        var tools = await client.ListToolsAsync();
+        var result = await client.CallToolAsync("Products_GetById", new Dictionary<string, object?> { ["id"] = LaptopId });
+
+        Assert.Equal(
+            ["Categories_GetAll", "Products_AddReview", "Products_GetAll", "Products_GetById", "Products_GetCheapest"],
+            tools.Select(x => x.Name).Order(StringComparer.Ordinal));
+        Assert.NotEqual(true, result.IsError);
+        Assert.Contains("Laptop", ((TextContentBlock)result.Content[0]).Text);
+    }
+
+    [Fact]
     public async Task McpProtocol_ToolsList_StatesEveryAnnotationExplicitly_ForGeneratedTools()
     {
         // A hint left out reads as its spec default on the client: a GET would count as destructive and open-world.
@@ -773,7 +789,11 @@ public class DemoApiE2ETests : IClassFixture<WebApplicationFactory<Program>>
             : null;
     }
 
-    private async Task<McpClient> ConnectMcpClientAsync(string? protocolVersion = null, Action<IServiceCollection>? configureServices = null, string? grantedScopes = null)
+    private async Task<McpClient> ConnectMcpClientAsync(
+        string? protocolVersion = null,
+        Action<IServiceCollection>? configureServices = null,
+        string? grantedScopes = null,
+        string path = "/mcp")
     {
         // A generated tool serves its API request in process, through the pipeline the test server runs. The invoker's HTTP
         // client refuses every request, so a call that reaches the API did not go over HTTP.
@@ -796,7 +816,7 @@ public class DemoApiE2ETests : IClassFixture<WebApplicationFactory<Program>>
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions
             {
-                Endpoint = new Uri("http://localhost/mcp"),
+                Endpoint = new Uri("http://localhost" + path),
                 TransportMode = HttpTransportMode.StreamableHttp,
                 AdditionalHeaders = headers
             },

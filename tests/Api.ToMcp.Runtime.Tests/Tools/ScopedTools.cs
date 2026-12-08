@@ -1,4 +1,5 @@
 using System.Reflection;
+using Api.ToMcp.Abstractions;
 using Api.ToMcp.Abstractions.Scopes;
 using ModelContextProtocol.Server;
 
@@ -15,6 +16,8 @@ public static class ScopedTools
     public const string ReadDeleteTool = "scoped_read_delete";
     public const string UnnamedBitTool = "scoped_unnamed_bit";
     public const string UnscopedTool = "unscoped";
+    public const string AdminDeleteTool = "scoped_admin_delete";
+    public const string AdminToolset = "admin";
 
     [McpServerTool(Name = ReadTool)]
     [McpRequiredScope(McpScope.Read)]
@@ -31,6 +34,11 @@ public static class ScopedTools
     [McpServerTool(Name = UnnamedBitTool)]
     [McpRequiredScope((McpScope)8)]
     public static string UnnamedBit() => "unnamed bit";
+
+    [McpServerTool(Name = AdminDeleteTool)]
+    [McpRequiredScope(McpScope.Delete)]
+    [McpToolset(AdminToolset)]
+    public static string AdminDelete() => "admin delete";
 
     [McpServerTool(Name = UnscopedTool)]
     public static string Unscoped() => "unscoped";

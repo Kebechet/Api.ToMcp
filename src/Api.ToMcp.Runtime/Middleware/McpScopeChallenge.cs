@@ -97,7 +97,7 @@ internal sealed class McpScopeChallenge
         }
 
         var toolName = await ReadCalledToolNameAsync(context);
-        if (toolName is null || !_toolScopes.TryGetRequiredScope(toolName, out var requiredScope))
+        if (toolName is null || !_toolScopes.TryGetRequiredScope(toolName, McpEndpointToolset.Find(context), out var requiredScope))
         {
             return false;
         }

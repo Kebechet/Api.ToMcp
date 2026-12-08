@@ -21,7 +21,8 @@ namespace Api.ToMcp.Runtime.Services;
 /// cannot be created and these warnings to that request. Hosted services start before the server listens, so the
 /// warnings land in the startup log. Once every hosted service has started, it reports an invoker's
 /// <see cref="HttpClient"/> that lacks the handler serving a tool's request in process or comes from another client
-/// factory, and a host that built no request pipeline for the tools to run their API requests through.
+/// factory, a toolset no MCP endpoint serves, and a host that built no request pipeline for the tools to run their API
+/// requests through.
 /// </summary>
 internal sealed class McpToolsStartupCheck : IHostedLifecycleService
 {
@@ -52,6 +53,7 @@ internal sealed class McpToolsStartupCheck : IHostedLifecycleService
     private readonly HttpServerTransportOptions _transportOptions;
     private readonly McpScopeOptions _scopeOptions;
     private readonly McpToolScopes _toolScopes;
+    private readonly McpToolsets _toolsets;
     private readonly MvcOptions _mvcOptions;
     private readonly InProcessApiHandlerCheck _inProcessHandlerCheck;
     private readonly InProcessApiPipeline _pipeline;
@@ -64,6 +66,7 @@ internal sealed class McpToolsStartupCheck : IHostedLifecycleService
         IOptions<HttpServerTransportOptions> transportOptions,
         IOptions<McpScopeOptions> scopeOptions,
         McpToolScopes toolScopes,
+        McpToolsets toolsets,
         IOptions<MvcOptions> mvcOptions,
         InProcessApiHandlerCheck inProcessHandlerCheck,
         InProcessApiPipeline pipeline,
@@ -75,6 +78,7 @@ internal sealed class McpToolsStartupCheck : IHostedLifecycleService
         _transportOptions = transportOptions.Value;
         _scopeOptions = scopeOptions.Value;
         _toolScopes = toolScopes;
+        _toolsets = toolsets;
         _mvcOptions = mvcOptions.Value;
         _inProcessHandlerCheck = inProcessHandlerCheck;
         _pipeline = pipeline;
@@ -150,7 +154,8 @@ internal sealed class McpToolsStartupCheck : IHostedLifecycleService
     }
 
     /// <summary>
-    /// Reports an invoker's client that cannot serve a tool's request in process, and a host that started without building
+    /// Reports an invoker's client that cannot serve a tool's request in process, a toolset some tools name and no MCP
+    /// endpoint serves, which a mistyped name also leaves, and a host that started without building
     /// the app's request pipeline, which a web host builds when it starts, before every hosted service has: it is no
     /// ASP.NET Core web host, or an <c>IApplicationBuilderFactory</c> registered after <c>AddMcpTools</c> replaced the one
     /// that hands the pipeline to the tools.
@@ -170,6 +175,16 @@ internal sealed class McpToolsStartupCheck : IHostedLifecycleService
             _logger.LogWarning(
                 "The invoker's HttpClient, {ClientName}, lacks the handler that serves a tool's API request in process, which AddMcpTools adds to it through an IHttpMessageHandlerBuilderFilter: code that ran after AddMcpTools took that filter away, as services.RemoveAll<IHttpMessageHandlerBuilderFilter>() or services.Replace(ServiceDescriptor.Singleton<IHttpMessageHandlerBuilderFilter, ...>()) does. The tools still serve their API requests in process, but without the client: its message handlers and DefaultRequestHeaders do not apply to them, and its Timeout does. To keep the client's handlers on them, register a filter of your own with services.TryAddEnumerable instead of Replace, and turn the client factory's logging off with services.ConfigureHttpClientDefaults(http => http.RemoveAllLoggers()) instead of RemoveAll.",
                 nameof(IMcpHttpInvoker));
+        }
+
+        // An app with a Startup class maps its endpoints only when the web host starts, after the other hosted services.
+        foreach (var (toolset, toolNames) in _toolsets.GetUnservedToolsets())
+        {
+            _logger.LogWarning(
+                "No MCP endpoint serves the toolset '{Toolset}', which [McpToolset] names on the tools {ToolNames}. Map one with MapMcpEndpoint(\"<pattern>\", toolset: \"{ToolsetToMap}\"), or fix the name.",
+                toolset,
+                ListToolNames(toolNames),
+                toolset);
         }
 
         if (!_pipeline.IsCaptured)

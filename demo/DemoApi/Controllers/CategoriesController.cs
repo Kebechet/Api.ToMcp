@@ -1,3 +1,4 @@
+using Api.ToMcp.Abstractions;
 using DemoApi.Models;
 
 namespace DemoApi.Controllers;
@@ -5,6 +6,7 @@ namespace DemoApi.Controllers;
 /// <summary>
 /// Declares no action: it serves the GetAll it inherits, at GET /api/categories.
 /// </summary>
+[McpToolset("catalog")]
 public class CategoriesController : ListControllerBase<Category>
 {
     private static readonly List<Category> _categories = new()

@@ -13,26 +13,31 @@ namespace Api.ToMcp.Runtime.Services;
 /// </summary>
 internal sealed class McpToolScopes
 {
-    private readonly Lazy<Dictionary<string, McpScope>> _requiredScopes;
+    private readonly Lazy<Dictionary<string, ScopedTool>> _scopedTools;
     private readonly IDictionary<McpScope, string> _scopeNames;
 
     public McpToolScopes(IServiceProvider serviceProvider, IOptions<McpScopeOptions> scopeOptions)
     {
-        _requiredScopes = new Lazy<Dictionary<string, McpScope>>(() => ReadRequiredScopes(serviceProvider.GetServices<McpServerTool>()));
+        _scopedTools = new Lazy<Dictionary<string, ScopedTool>>(() => ReadScopedTools(serviceProvider.GetServices<McpServerTool>()));
         _scopeNames = scopeOptions.Value.ScopeNames;
     }
 
     /// <summary>
     /// Every scope flag a generated tool requires.
     /// </summary>
-    public McpScope AllRequiredScopes => _requiredScopes.Value.Values.Aggregate(McpScope.None, (combined, x) => combined | x);
+    public McpScope AllRequiredScopes => _scopedTools.Value.Values.Aggregate(McpScope.None, (combined, x) => combined | x.RequiredScope);
 
     /// <summary>
-    /// The scope the tool requires; <see langword="false"/> for a tool the generator did not write, which says none.
+    /// The scope the tool requires; <see langword="false"/> for a tool the generator did not write, which says none, and for
+    /// one outside <paramref name="toolset"/>, which an endpoint that serves that toolset does not have.
     /// </summary>
-    public bool TryGetRequiredScope(string toolName, out McpScope requiredScope)
+    public bool TryGetRequiredScope(string toolName, string? toolset, out McpScope requiredScope)
     {
-        return _requiredScopes.Value.TryGetValue(toolName, out requiredScope);
+        var isFound = _scopedTools.Value.TryGetValue(toolName, out var scopedTool) &&
+            (toolset is null || McpToolsets.IsInToolset(scopedTool.Tool, toolset));
+        requiredScope = isFound ? scopedTool.RequiredScope : McpScope.None;
+
+        return isFound;
     }
 
     /// <summary>
@@ -78,21 +83,23 @@ internal sealed class McpToolScopes
     }
 
     /// <summary>
-    /// The scope of each tool that names one, by tool name. Tools that share a name are listed by the SDK as one; the first
+    /// Each tool that names a scope, by tool name. Tools that share a name are listed by the SDK as one; the first
     /// is kept here, and the build warns about them with <c>MCP007</c>.
     /// </summary>
-    private static Dictionary<string, McpScope> ReadRequiredScopes(IEnumerable<McpServerTool> tools)
+    private static Dictionary<string, ScopedTool> ReadScopedTools(IEnumerable<McpServerTool> tools)
     {
-        var requiredScopes = new Dictionary<string, McpScope>(StringComparer.Ordinal);
+        var scopedTools = new Dictionary<string, ScopedTool>(StringComparer.Ordinal);
         foreach (var tool in tools)
         {
             var requiredScope = tool.Metadata.OfType<McpRequiredScopeAttribute>().FirstOrDefault();
             if (requiredScope is not null)
             {
-                requiredScopes.TryAdd(tool.ProtocolTool.Name, requiredScope.Scope);
+                scopedTools.TryAdd(tool.ProtocolTool.Name, new ScopedTool(tool, requiredScope.Scope));
             }
         }
 
-        return requiredScopes;
+        return scopedTools;
     }
+
+    private readonly record struct ScopedTool(McpServerTool Tool, McpScope RequiredScope);
 }

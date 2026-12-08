@@ -59,6 +59,7 @@ internal static class OAuthTestApp
     /// <param name="configureServices">Anything else, registered after <c>AddMcpTools</c>.</param>
     /// <param name="pathBase">A path base the app takes with <c>UsePathBase</c>.</param>
     /// <param name="logs">Collects the app's log entries.</param>
+    /// <param name="mapMoreEndpoints">Maps MCP endpoints besides the one at <c>mcp</c>.</param>
     public static async Task<WebApplication> StartAsync(
         bool isSignInDiscoverable = true,
         bool allowAnonymous = false,
@@ -66,7 +67,8 @@ internal static class OAuthTestApp
         Action<AuthorizationOptions>? configureAuthorization = null,
         Action<IServiceCollection>? configureServices = null,
         string? pathBase = null,
-        List<(LogLevel Level, string Message)>? logs = null)
+        List<(LogLevel Level, string Message)>? logs = null,
+        Action<WebApplication>? mapMoreEndpoints = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -119,6 +121,7 @@ internal static class OAuthTestApp
         app.UseMcpLoopPrevention();
         app.MapControllers();
         app.MapMcpEndpoint("mcp", allowAnonymous);
+        mapMoreEndpoints?.Invoke(app);
         await app.StartAsync();
 
         return app;

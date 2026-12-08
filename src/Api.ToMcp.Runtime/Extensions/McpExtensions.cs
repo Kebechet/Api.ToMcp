@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.AspNetCore.Authentication;
 using ModelContextProtocol.Server;
+using Api.ToMcp.Abstractions;
 using Api.ToMcp.Runtime.Middleware;
 using Api.ToMcp.Runtime.Options;
 using Api.ToMcp.Runtime.Services;
@@ -77,6 +78,7 @@ public static class McpExtensions
         services.TryAddSingleton<XmlDocPropertyDescriber>();
         services.TryAddSingleton<McpOutputSchemaBuilder>();
         services.TryAddSingleton<McpToolScopes>();
+        services.TryAddSingleton<McpToolsets>();
         services.TryAddSingleton<McpScopeChallenge>();
         // McpAuthenticationHandler is not registered: it needs UrlEncoder, which only AddAuthentication registers, and a
         // host that validates its services on build, as in Development, would fail for an app without authentication.
@@ -157,16 +159,34 @@ public static class McpExtensions
     /// <c>X-MCP-Internal-Call</c> header too. With <see cref="McpScopeOptions.ResourceMetadata"/> set, it signs the caller in through the MCP SDK's
     /// scheme, requires a signed-in caller who meets the app's default and fallback policies, answers a caller who is not
     /// signed in with a <c>401</c> challenge that points to the protected resource metadata, and answers a tool call that
-    /// scope validation refuses with a scope challenge.
+    /// scope validation refuses with a scope challenge. With <paramref name="toolset"/>, it serves the tools of that toolset
+    /// only; map it once for each toolset, each at a pattern of its own.
     /// </summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="pattern">The URL pattern for the MCP endpoint.</param>
     /// <param name="allowAnonymous">If true, allows anonymous access to the MCP endpoint. With
     /// <see cref="McpScopeOptions.ResourceMetadata"/> set, a client can then list the tools before it signs in, and is
-    /// asked to sign in when it calls a tool that scope validation refuses.</param>
-    public static IEndpointRouteBuilder MapMcpEndpoint(this IEndpointRouteBuilder endpoints, string pattern = DefaultMcpPattern, bool allowAnonymous = false)
+    /// asked to sign in when it calls a tool that scope validation refuses. It wins over an authorization policy added to
+    /// the returned builder, as <c>AllowAnonymous</c> does on any endpoint.</param>
+    /// <param name="toolset">The toolset the endpoint serves: the tools whose <see cref="McpToolsetAttribute"/> names it. A
+    /// tool outside it is neither listed there nor callable. Every tool when <see langword="null"/>.</param>
+    /// <returns>A builder for the endpoint's conventions, such as <c>RequireAuthorization</c>, <c>RequireRateLimiting</c> and
+    /// <c>RequireCors</c>.</returns>
+    /// <exception cref="InvalidOperationException">No tool belongs to <paramref name="toolset"/>.</exception>
+    public static IEndpointConventionBuilder MapMcpEndpoint(this IEndpointRouteBuilder endpoints, string pattern = DefaultMcpPattern, bool allowAnonymous = false, string? toolset = null)
     {
+        if (toolset is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(toolset);
+        }
+
         var endpoint = endpoints.MapMcp(pattern);
+        if (toolset is not null)
+        {
+            endpoints.ServiceProvider.GetRequiredService<McpToolsets>().Serve(toolset, pattern);
+            endpoint.WithMetadata(new McpEndpointToolset(toolset));
+        }
+
         var isSignInDiscoverable = endpoints.ServiceProvider.GetRequiredService<IOptions<McpScopeOptions>>().Value.ResourceMetadata is not null;
         var scopeChallenge = isSignInDiscoverable ? endpoints.ServiceProvider.GetRequiredService<McpScopeChallenge>() : null;
         endpoint.Add(builder =>
@@ -196,7 +216,8 @@ public static class McpExtensions
         {
             endpoint.AllowAnonymous();
         }
-        return endpoints;
+
+        return endpoint;
     }
 
     /// <summary>

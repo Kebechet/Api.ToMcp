@@ -32,5 +32,6 @@ if (isDemoAuthEnabled)
 app.MapControllers();
 app.MapGroup("/api").MapTodoEndpoints();
 app.MapMcpEndpoint("mcp", allowAnonymous: DemoAuth.AllowsAnonymousCallers(app.Configuration));
+app.MapMcpEndpoint("mcp-catalog", allowAnonymous: DemoAuth.AllowsAnonymousCallers(app.Configuration), toolset: "catalog");
 
 app.Run();

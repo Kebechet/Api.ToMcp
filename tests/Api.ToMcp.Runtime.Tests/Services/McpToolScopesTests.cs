@@ -15,12 +15,24 @@ public class McpToolScopesTests
     {
         var toolScopes = CreateToolScopes(names => { }, ScopedTools.ReadTool, ScopedTools.ReadDeleteTool, ScopedTools.UnscopedTool);
 
-        Assert.True(toolScopes.TryGetRequiredScope(ScopedTools.ReadTool, out var readScope));
+        Assert.True(toolScopes.TryGetRequiredScope(ScopedTools.ReadTool, toolset: null, out var readScope));
         Assert.Equal(McpScope.Read, readScope);
-        Assert.True(toolScopes.TryGetRequiredScope(ScopedTools.ReadDeleteTool, out var readDeleteScope));
+        Assert.True(toolScopes.TryGetRequiredScope(ScopedTools.ReadDeleteTool, toolset: null, out var readDeleteScope));
         Assert.Equal(McpScope.Read | McpScope.Delete, readDeleteScope);
-        Assert.False(toolScopes.TryGetRequiredScope(ScopedTools.UnscopedTool, out _));
-        Assert.False(toolScopes.TryGetRequiredScope("missing", out _));
+        Assert.False(toolScopes.TryGetRequiredScope(ScopedTools.UnscopedTool, toolset: null, out _));
+        Assert.False(toolScopes.TryGetRequiredScope("missing", toolset: null, out _));
+    }
+
+    [Fact]
+    public void TryGetRequiredScope_FindsATool_InItsToolsetOnly()
+    {
+        var toolScopes = CreateToolScopes(names => { }, ScopedTools.ReadTool, ScopedTools.AdminDeleteTool);
+
+        Assert.True(toolScopes.TryGetRequiredScope(ScopedTools.AdminDeleteTool, ScopedTools.AdminToolset.ToUpperInvariant(), out var adminScope));
+        Assert.Equal(McpScope.Delete, adminScope);
+        Assert.False(toolScopes.TryGetRequiredScope(ScopedTools.AdminDeleteTool, "public", out var publicScope));
+        Assert.Equal(McpScope.None, publicScope);
+        Assert.False(toolScopes.TryGetRequiredScope(ScopedTools.ReadTool, ScopedTools.AdminToolset, out _));
     }
 
     [Fact]
