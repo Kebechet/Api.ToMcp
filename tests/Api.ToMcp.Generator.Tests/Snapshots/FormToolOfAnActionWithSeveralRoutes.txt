@@ -3,6 +3,7 @@ class OrdersController_ReviewTool
         [McpServerTool(Name = "Orders_Review", Title = "Review", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpGeneratedTool(SendsHeadersOrForm = true)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Write)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("POST", "/api/orders/{id}/reviews", Controller = "TestApi.OrdersController", Action = "Review")]
         [Description("Invokes OrdersController.Review")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,

@@ -2,6 +2,7 @@ class OrdersController_FindTool
     {
         [McpServerTool(Name = "Orders_Find", Title = "Find", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Read)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("GET", "/api/orders/by-id/{id}", Controller = "TestApi.OrdersController", Action = "Find")]
         [Description("Invokes OrdersController.Find")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,

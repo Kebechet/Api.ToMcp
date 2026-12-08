@@ -660,7 +660,8 @@ public partial class McpToolGeneratorTests
     [Fact]
     public void Generator_EmitsTheToolOfAnActionWithSeveralRoutes_AsMainDoes()
     {
-        // The tool calls the first route, as 2.4.0's did: the expected text is what main 0d09708 generates.
+        // The tool calls the first route, as 2.4.0's did: the expected text is what main 0d09708 generates, plus the
+        // [McpToolEndpoint] that names that route.
         var source = UncalledRoutesSource(
             ApiControllerDeclaration,
             "[HttpGet(\"by-id/{id}\")] [HttpGet(\"by-slug/{slug}\")] public Task<string> Find(int? id, string? slug, [FromQuery] int page = 1) => Task.FromResult(string.Empty); " +

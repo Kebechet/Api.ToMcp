@@ -171,8 +171,7 @@ namespace TestApi
         var generated = RunGenerator(Usings + AspNetStubs + controller, AllExceptExcludedConfig);
 
         Assert.Contains("$\"/api/v2.0/products/{routeid}\"", generated);
-        Assert.DoesNotContain(":apiVersion", generated);
-        Assert.DoesNotContain("{version", generated);
+        Assert.DoesNotContain("routeversion", generated);
     }
 
     [Fact]
@@ -192,7 +191,7 @@ namespace TestApi
         var generated = RunGenerator(Usings + AspNetStubs + controller, AllExceptExcludedConfig);
 
         Assert.Contains("$\"/api/v1.0/products\"", generated);
-        Assert.DoesNotContain(":apiVersion", generated);
+        Assert.DoesNotContain("routeversion", generated);
     }
 
     [Theory]

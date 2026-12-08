@@ -129,8 +129,21 @@ namespace Api.ToMcp.Generator.Models
     {
         public string Name { get; init; } = "";
         public string ControllerName { get; init; } = "";
+
+        /// <summary>
+        /// The full name of the controller, as reflection names the type, by which the running app finds the action's
+        /// endpoint; null for a Minimal API endpoint, which it finds by its route.
+        /// </summary>
+        public string? ControllerFullName { get; init; }
+
         public string HttpMethod { get; init; } = "";
         public string RouteTemplate { get; init; } = "";
+
+        /// <summary>
+        /// <see cref="RouteTemplate"/> with the placeholder the tool sends an API version in place of, as the running app
+        /// names the route; null for a route that has none.
+        /// </summary>
+        public string? UnversionedRouteTemplate { get; init; }
 
         /// <summary>
         /// Every route MVC serves a controller's action at, the one the tool calls included, whose template the generator

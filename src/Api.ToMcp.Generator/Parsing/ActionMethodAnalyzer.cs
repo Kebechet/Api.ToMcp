@@ -78,6 +78,12 @@ namespace Api.ToMcp.Generator.Parsing
         private static readonly CompilationCache<ITypeSymbol, string?> FormFilePaths =
             new CompilationCache<ITypeSymbol, string?>(SymbolEqualityComparer.Default);
 
+        /// <summary>
+        /// Writes the name of a class that is neither nested nor generic, as every controller is, as <c>Type.FullName</c> does.
+        /// </summary>
+        private static readonly SymbolDisplayFormat ReflectionNameFormat =
+            new SymbolDisplayFormat(typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
+
         private static readonly CompilationCache<IMethodSymbol, string?> XmlDocSummaries =
             new CompilationCache<IMethodSymbol, string?>(SymbolEqualityComparer.Default);
 
@@ -121,8 +127,8 @@ namespace Api.ToMcp.Generator.Parsing
                 var returnType = AnalyzeReturnType(method);
                 var responseType = ResponseTypeResolver.Resolve(method, controller, compilation);
 
-                var fullRoute = BuildFullRoute(routePrefix, httpInfo.Value.Template, controller.Name, GetRouteActionName(method));
-                fullRoute = ResolveApiVersionInRoute(fullRoute, controller, method);
+                var unversionedRoute = BuildFullRoute(routePrefix, httpInfo.Value.Template, controller.Name, GetRouteActionName(method));
+                var fullRoute = ResolveApiVersionInRoute(unversionedRoute, controller, method);
                 var servedRoutes = httpInfo.Value.ServedRoutes
                     .Select(x => new ServedRouteModel
                     {
@@ -173,8 +179,10 @@ namespace Api.ToMcp.Generator.Parsing
                 {
                     Name = method.Name,
                     ControllerName = controller.Name,
+                    ControllerFullName = controller.ToDisplayString(ReflectionNameFormat),
                     HttpMethod = httpInfo.Value.Method,
                     RouteTemplate = fullRoute,
+                    UnversionedRouteTemplate = unversionedRoute == fullRoute ? null : unversionedRoute,
                     RouteProblem = routeProblem,
                     ParameterProblem = parameterProblem,
                     Parameters = parameters,

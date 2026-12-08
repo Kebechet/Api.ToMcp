@@ -16,6 +16,7 @@ namespace Api.ToMcp.Generated
     {
         [McpServerTool(Name = "Products_Get", Title = "Get", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Read)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("GET", "/api/products/{id}", Controller = "TestApi.ProductsController", Action = "Get")]
         [Description("Gets a product.")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,
@@ -51,6 +52,7 @@ namespace Api.ToMcp.Generated
     {
         [McpServerTool(Name = "Products_Update", Title = "Update", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Write)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("PUT", "/api/products/{id}", Controller = "TestApi.ProductsController", Action = "Update")]
         [Description("Invokes ProductsController.Update")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,

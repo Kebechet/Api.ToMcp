@@ -21,6 +21,7 @@ namespace Api.ToMcp.Generator.Emitting
         private const string SendsHeadersOrFormArgument = "SendsHeadersOrForm = true";
         private const string GeneratedToolAttribute = "global::Api.ToMcp.Runtime.McpGeneratedTool";
         private const string RequiredScopeAttribute = "global::Api.ToMcp.Runtime.McpRequiredScope";
+        private const string ToolEndpointAttribute = "global::Api.ToMcp.Runtime.McpToolEndpoint";
         private const string NullLiteral = "null";
         private const string RouteVariablePrefix = "route";
         private const string PathSeparator = RouteTokens.PathSeparatorText;
@@ -141,6 +142,7 @@ namespace Api.ToMcp.Generator.Emitting
                 }
             }
             sb.AppendLine($"        [{RequiredScopeAttribute}({GetScopeExpression(action.RequiredScope, names.McpScope)})]");
+            sb.AppendLine($"        [{ToolEndpointAttribute}({FormatEndpointArguments(action)})]");
             sb.AppendLine($"        [Description(\"{EscapeString(description)}\")]");
             // A tool with an output schema returns the parsed body on success, for the SDK to turn into structured content.
             sb.Append(hasOutputSchema
@@ -162,6 +164,22 @@ namespace Api.ToMcp.Generator.Emitting
             EmitHttpCall(sb, action, parameters, hasOutputSchema, names, hasHeaders, hasForm);
 
             sb.AppendLine("        }");
+        }
+
+        /// <summary>
+        /// The endpoint the tool calls, which the running app looks up to learn who may use the tool.
+        /// </summary>
+        private static string FormatEndpointArguments(ActionInfoModel action)
+        {
+            var arguments = $"{SymbolDisplay.FormatLiteral(action.HttpMethod, quote: true)}, {SymbolDisplay.FormatLiteral(action.RouteTemplate, quote: true)}";
+            if (action.ControllerFullName is null)
+                return arguments;
+
+            arguments += $", Controller = {SymbolDisplay.FormatLiteral(action.ControllerFullName, quote: true)}, Action = {SymbolDisplay.FormatLiteral(action.Name, quote: true)}";
+
+            return action.UnversionedRouteTemplate is null
+                ? arguments
+                : $"{arguments}, Template = {SymbolDisplay.FormatLiteral(action.UnversionedRouteTemplate, quote: true)}";
         }
 
         private static void EmitRouteBuilding(
