@@ -310,6 +310,8 @@ namespace Api.ToMcp.Generator.Parsing
             var handlerMcpExpose = handler is null ? null : FindNearestAttribute(handler, x => x.OverriddenMethod, IsMcpExposeAttribute);
             var hasHandlerMcpIgnore = handler is not null && FindNearestAttribute(handler, x => x.OverriddenMethod, IsMcpIgnoreAttribute) is not null;
 
+            var handlerToolset = handler is null ? null : FindNearestAttribute(handler, x => x.OverriddenMethod, IsMcpToolsetAttribute);
+
             // As on a controller, a scope the handler names, McpScope.None included, overrides its class's.
             var declaredScope = GetDeclaredScope(handlerMcpExpose) ?? GetDeclaredScope(classMcpExpose);
             var requiredScope = declaredScope is null or McpScopeModel.None
@@ -361,6 +363,7 @@ namespace Api.ToMcp.Generator.Parsing
                 IsApiController = true,
                 RequiredScope = requiredScope,
                 Annotations = GetToolAnnotations(endpoint.HttpMethod, requiredScope, handlerMcpExpose, classMcpExpose),
+                Toolsets = GetToolsets(handlerToolset ?? FindNearestAttribute(endpoint.DeclaringType, x => x.BaseType, IsMcpToolsetAttribute)),
                 OutputSchemaType = successType is null ? null : ResponseTypeResolver.ToTypeOfOperand(successType),
                 IsOutputNullable = successType is null || responseType.HasBodylessSuccess || !IsNonNullableValueType(successType),
                 BodyToAnalyze = successType is null || responseType.HasBodylessSuccess || IsNonNullableValueType(successType)

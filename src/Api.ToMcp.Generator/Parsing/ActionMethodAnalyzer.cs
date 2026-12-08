@@ -15,6 +15,7 @@ namespace Api.ToMcp.Generator.Parsing
     {
         private const string McpExposeAttributeFullName = "Api.ToMcp.Abstractions.McpExposeAttribute";
         private const string McpIgnoreAttributeFullName = "Api.ToMcp.Abstractions.McpIgnoreAttribute";
+        private const string McpToolsetAttributeFullName = "Api.ToMcp.Abstractions.McpToolsetAttribute";
         private const string NonActionAttributeFullName = "Microsoft.AspNetCore.Mvc.NonActionAttribute";
         private const string ActionNameAttributeName = "ActionNameAttribute";
         private const string ApiVersionAttributeName = "ApiVersionAttribute";
@@ -99,6 +100,7 @@ namespace Api.ToMcp.Generator.Parsing
             var builder = ImmutableArray.CreateBuilder<ActionInfoModel>();
             var controllerMcpExposeAttr = FindNearestAttribute(controller, x => x.BaseType, IsMcpExposeAttribute);
             var controllerScope = GetDeclaredScope(controllerMcpExposeAttr);
+            var controllerToolset = FindNearestAttribute(controller, x => x.BaseType, IsMcpToolsetAttribute);
             var isApiController = IsApiController(controller);
 
             foreach (var method in GetPublicMethods(controller))
@@ -188,6 +190,7 @@ namespace Api.ToMcp.Generator.Parsing
                     IsApiController = isApiController,
                     RequiredScope = requiredScope,
                     Annotations = GetToolAnnotations(httpInfo.Value.Method, requiredScope, actionMcpExposeAttr, controllerMcpExposeAttr),
+                    Toolsets = GetToolsets(FindNearestAttribute(method, x => x.OverriddenMethod, IsMcpToolsetAttribute) ?? controllerToolset),
                     OutputSchemaType = responseType.SuccessType is null ? null : ResponseTypeResolver.ToTypeOfOperand(responseType.SuccessType),
                     BodyToAnalyze = responseType.SuccessType is null || responseType.HasBodylessSuccess
                         ? null
@@ -1742,6 +1745,32 @@ namespace Api.ToMcp.Generator.Parsing
         }
 
         /// <summary>
+        /// The names an <c>[McpToolset]</c> gives, in its order, each once whatever its letter case, as the runtime compares
+        /// them; none for an attribute without a name, which takes an action out of its controller's toolsets.
+        /// </summary>
+        private static ImmutableArray<string> GetToolsets(AttributeData? mcpToolsetAttribute)
+        {
+            if (mcpToolsetAttribute is null || mcpToolsetAttribute.ConstructorArguments.IsEmpty)
+            {
+                return ImmutableArray<string>.Empty;
+            }
+
+            // A null array, as in [McpToolset(null)], has no values to read.
+            var names = mcpToolsetAttribute.ConstructorArguments[0];
+            if (names.Kind != TypedConstantKind.Array || names.IsNull)
+            {
+                return ImmutableArray<string>.Empty;
+            }
+
+            return names.Values
+                .Select(x => x.Value as string)
+                .OfType<string>()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToImmutableArray();
+        }
+
+        /// <summary>
         /// The value an attribute's named argument sets, or null when the attribute does not set it - which a source
         /// generator can tell apart from an explicit false, unlike reflection.
         /// </summary>
@@ -1792,6 +1821,11 @@ namespace Api.ToMcp.Generator.Parsing
         private static bool IsMcpIgnoreAttribute(AttributeData attribute)
         {
             return attribute.AttributeClass?.ToDisplayString() == McpIgnoreAttributeFullName;
+        }
+
+        private static bool IsMcpToolsetAttribute(AttributeData attribute)
+        {
+            return attribute.AttributeClass?.ToDisplayString() == McpToolsetAttributeFullName;
         }
 
         /// <summary>

@@ -21,6 +21,7 @@ namespace Api.ToMcp.Generator.Emitting
         private const string SendsHeadersOrFormArgument = "SendsHeadersOrForm = true";
         private const string GeneratedToolAttribute = "global::Api.ToMcp.Runtime.McpGeneratedTool";
         private const string RequiredScopeAttribute = "global::Api.ToMcp.Runtime.McpRequiredScope";
+        private const string ToolsetAttribute = "global::Api.ToMcp.Abstractions.McpToolset";
         private const string NullLiteral = "null";
         private const string RouteVariablePrefix = "route";
         private const string PathSeparator = RouteTokens.PathSeparatorText;
@@ -141,6 +142,10 @@ namespace Api.ToMcp.Generator.Emitting
                 }
             }
             sb.AppendLine($"        [{RequiredScopeAttribute}({GetScopeExpression(action.RequiredScope, names.McpScope)})]");
+            if (!action.Toolsets.IsEmpty)
+            {
+                sb.AppendLine($"        [{ToolsetAttribute}({string.Join(", ", action.Toolsets.Select(x => SymbolDisplay.FormatLiteral(x, quote: true)))})]");
+            }
             sb.AppendLine($"        [Description(\"{EscapeString(description)}\")]");
             // A tool with an output schema returns the parsed body on success, for the SDK to turn into structured content.
             sb.Append(hasOutputSchema

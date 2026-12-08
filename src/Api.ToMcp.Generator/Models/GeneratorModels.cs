@@ -197,6 +197,11 @@ namespace Api.ToMcp.Generator.Models
         public ToolAnnotationsModel Annotations { get; init; } = new ToolAnnotationsModel();
 
         /// <summary>
+        /// The toolsets the tool belongs to: the action's own <c>[McpToolset]</c>, else its controller's.
+        /// </summary>
+        public EquatableArray<string> Toolsets { get; init; } = EquatableArray<string>.Empty;
+
+        /// <summary>
         /// The success response type as a <c>typeof</c> operand, or null when the tool advertises no output schema.
         /// </summary>
         public string? OutputSchemaType { get; init; }
