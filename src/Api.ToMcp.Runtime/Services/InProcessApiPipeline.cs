@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
@@ -497,6 +499,11 @@ internal sealed class InProcessApiPipeline
                 LocalIpAddress = caller?.Connection.LocalIpAddress,
                 LocalPort = caller?.Connection.LocalPort ?? 0
             });
+
+            // What the app keeps on the connection, as ASP.NET Core's Negotiate handler keeps the user's sign-in there. That
+            // handler throws when there is none.
+            features.Set(caller?.Features.Get<IConnectionItemsFeature>() ?? new DefaultConnectionContext());
+
             var tlsConnection = caller?.Features.Get<ITlsConnectionFeature>();
             if (tlsConnection is not null)
             {

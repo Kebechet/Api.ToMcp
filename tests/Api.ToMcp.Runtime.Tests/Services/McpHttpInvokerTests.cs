@@ -422,6 +422,22 @@ public class McpHttpInvokerTests
         Assert.Equal("dXNlcjpwYXNz", capturedRequest.Headers.Authorization.Parameter);
     }
 
+    [Theory]
+    [InlineData("Negotiate YIIabc==")]
+    [InlineData("negotiate YIIabc==")]
+    public async Task ConfigureRequest_KeepsBackANegotiateToken_WhichIsGoodForOneUse(string authorization)
+    {
+        HttpRequestMessage? capturedRequest = null;
+        SetupHttpResponse(HttpStatusCode.OK, "response", r => capturedRequest = r);
+        SetupHttpContext(authorization);
+
+        var invoker = CreateInvoker();
+        await invoker.GetAsync("/api/test");
+
+        Assert.NotNull(capturedRequest);
+        Assert.Null(capturedRequest.Headers.Authorization);
+    }
+
     [Fact]
     public async Task ConfigureRequest_LogsWarning_OnInvalidAuthHeader()
     {

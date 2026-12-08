@@ -7,6 +7,8 @@ using System.Text.Json;
 using Api.ToMcp.Runtime.Services;
 using Api.ToMcp.Tests.Shared;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Hosting.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -159,6 +161,42 @@ public class InProcessApiPipelineTests
         using var response = await pipeline.SendAsync(request, caller: null, CancellationToken.None);
 
         Assert.Equal("False|True", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task SendAsync_GivesTheRequest_WhatTheAppKeepsOnTheCallersConnection()
+    {
+        var pipeline = Build(app => app.Run(context =>
+            context.Response.WriteAsync($"{context.Features.Get<IConnectionItemsFeature>()?.Items["user"]}")));
+        var connection = new DefaultConnectionContext { Items = new ConnectionItems(new Dictionary<object, object?> { ["user"] = "ann" }) };
+        var caller = new DefaultHttpContext();
+        caller.Features.Set<IConnectionItemsFeature>(connection);
+
+        using var response = await pipeline.SendAsync(new HttpRequestMessage(HttpMethod.Get, ItemsUrl), caller, CancellationToken.None);
+
+        Assert.Equal("ann", await response.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendAsync_GivesARequest_WhoseCallerHasNoConnection_OneOfItsOwn(bool hasCaller)
+    {
+        // As ASP.NET Core's Negotiate handler reads it: a key that is not there.
+        var pipeline = Build(app => app.Run(context =>
+        {
+            var items = context.Features.Get<IConnectionItemsFeature>()!.Items;
+            var seen = items["user"];
+            items["user"] = "ann";
+            return context.Response.WriteAsync($"{seen ?? "nobody"}");
+        }));
+        var caller = hasCaller ? new DefaultHttpContext() : null;
+
+        using var first = await pipeline.SendAsync(new HttpRequestMessage(HttpMethod.Get, ItemsUrl), caller, CancellationToken.None);
+        using var second = await pipeline.SendAsync(new HttpRequestMessage(HttpMethod.Get, ItemsUrl), caller, CancellationToken.None);
+
+        Assert.Equal("nobody", await first.Content.ReadAsStringAsync());
+        Assert.Equal("nobody", await second.Content.ReadAsStringAsync());
     }
 
     [Fact]

@@ -377,14 +377,20 @@ public sealed class McpHttpInvoker : IMcpHttpRequestInvoker
         {
             var authHeader = httpContext.Request.Headers.Authorization.ToString();
 
-            if (AuthenticationHeaderValue.TryParse(authHeader, out var parsed))
+            if (!AuthenticationHeaderValue.TryParse(authHeader, out var parsed))
             {
-                request.Headers.Authorization = parsed;
-                _logger.LogDebug("Forwarding Authorization header ({Scheme} scheme)", parsed.Scheme);
+                _logger.LogWarning("Failed to parse incoming Authorization header; it will not be forwarded.");
+            }
+            else if (string.Equals(parsed.Scheme, nameof(AuthenticationSchemes.Negotiate), StringComparison.OrdinalIgnoreCase))
+            {
+                // Its token signs in a connection, and only once. The tool's request has the caller's connection, where
+                // the token is already used: sent again, it would end the caller's sign-in.
+                _logger.LogDebug("Not forwarding Authorization header ({Scheme} scheme): it signs in the connection.", parsed.Scheme);
             }
             else
             {
-                _logger.LogWarning("Failed to parse incoming Authorization header; it will not be forwarded.");
+                request.Headers.Authorization = parsed;
+                _logger.LogDebug("Forwarding Authorization header ({Scheme} scheme)", parsed.Scheme);
             }
         }
         else
