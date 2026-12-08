@@ -94,7 +94,7 @@ public class ToolClassEmitterTests
 
         Assert.Contains($"var routeid = System.Uri.EscapeDataString({Formatter}.Format(id));", result);
         Assert.Contains("var route = $\"/api/products/{routeid}\";", result);
-        Assert.DoesNotContain("{id:guid}", result);
+        Assert.DoesNotContain("var route = $\"/api/products/{id:guid}", result);
         Assert.DoesNotContain(".ToString()", result);
     }
 

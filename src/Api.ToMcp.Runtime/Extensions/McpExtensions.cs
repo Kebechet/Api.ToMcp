@@ -56,27 +56,18 @@ public static class McpExtensions
         services.TryAddSingleton(InProcessRequestDiagnostics.Create);
         services.TryAddSingleton<InProcessApiPipeline>();
         CaptureThePipelineTheHostBuilds(services);
-        var invokerClient = services.AddHttpClient<IMcpHttpInvoker, McpHttpInvoker>((httpClient, serviceProvider) =>
-        {
-            var forwardedHeaders = serviceProvider.GetRequiredService<IOptions<ForwardedHeadersOptions>>().Value;
-            var certificateForwarding = serviceProvider.GetRequiredService<IOptions<CertificateForwardingOptions>>().Value;
-
-            return new McpHttpInvoker(
-                httpClient,
-                serviceProvider.GetRequiredService<ISelfBaseUrlProvider>(),
-                serviceProvider.GetRequiredService<IHttpContextAccessor>(),
-                serviceProvider.GetRequiredService<ILogger<McpHttpInvoker>>(),
-                serviceProvider.GetRequiredService<IOptions<McpScopeOptions>>(),
-                serviceProvider.GetRequiredService<InProcessApiPipeline>(),
-                serviceProvider.GetRequiredService<InProcessApiHandlerCheck>(),
-                ToolRequestHeaders.GetProxyHeaderNames(forwardedHeaders, certificateForwarding));
-        });
+        var invokerClient = services.AddHttpClient<IMcpHttpInvoker, McpHttpInvoker>(CreateInvoker);
         services.TryAddSingleton<ITypedHttpClientFactory<McpHttpInvoker>, TypedInvokerClientRefusal>();
         ServeInProcessBelowEveryHandler(services, invokerClient.Name);
         services.TryAddSingleton<XmlDocSummaryReader>();
         services.TryAddSingleton<XmlDocPropertyDescriber>();
         services.TryAddSingleton<McpOutputSchemaBuilder>();
         services.TryAddSingleton<McpToolScopes>();
+        var isFirstToolAssembly = services.All(x => x.ServiceType != typeof(McpToolAccess));
+        services.TryAddSingleton(serviceProvider => new McpToolAccess(
+            requestServices => CreateInvoker(requestServices.GetRequiredService<IHttpClientFactory>().CreateClient(invokerClient.Name), requestServices),
+            serviceProvider.GetServices<GeneratedTool>(),
+            serviceProvider.GetRequiredService<ILogger<McpToolAccess>>()));
         services.TryAddSingleton<McpScopeChallenge>();
         // McpAuthenticationHandler is not registered: it needs UrlEncoder, which only AddAuthentication registers, and a
         // host that validates its services on build, as in Development, would fail for an app without authentication.
@@ -100,6 +91,11 @@ public static class McpExtensions
             .WithHttpTransport()
             .WithRequestFilters(filters =>
             {
+                if (isFirstToolAssembly)
+                {
+                    filters.AddListToolsFilter(McpToolListFilter.Create);
+                }
+
                 filters.AddCallToolFilter(McpToolCallName.Create);
                 filters.AddCallToolFilter(McpScopeValidationFilter.Create);
                 filters.AddCallToolFilter(McpRequestInvokerCheck.Create);
@@ -113,9 +109,29 @@ public static class McpExtensions
         {
             var isGenerated = generatedToolTypes.Contains(toolType);
             services.AddSingleton<McpServerTool>(serviceProvider => CreateTool(serviceProvider, toolType, toolMethod, isGenerated));
+            if (isGenerated)
+            {
+                services.AddSingleton(GeneratedTool.Of(toolMethod));
+            }
         }
 
         return services;
+    }
+
+    private static McpHttpInvoker CreateInvoker(HttpClient httpClient, IServiceProvider serviceProvider)
+    {
+        var forwardedHeaders = serviceProvider.GetRequiredService<IOptions<ForwardedHeadersOptions>>().Value;
+        var certificateForwarding = serviceProvider.GetRequiredService<IOptions<CertificateForwardingOptions>>().Value;
+
+        return new McpHttpInvoker(
+            httpClient,
+            serviceProvider.GetRequiredService<ISelfBaseUrlProvider>(),
+            serviceProvider.GetRequiredService<IHttpContextAccessor>(),
+            serviceProvider.GetRequiredService<ILogger<McpHttpInvoker>>(),
+            serviceProvider.GetRequiredService<IOptions<McpScopeOptions>>(),
+            serviceProvider.GetRequiredService<InProcessApiPipeline>(),
+            serviceProvider.GetRequiredService<InProcessApiHandlerCheck>(),
+            ToolRequestHeaders.GetProxyHeaderNames(forwardedHeaders, certificateForwarding));
     }
 
     /// <summary>
@@ -152,7 +168,8 @@ public static class McpExtensions
     }
 
     /// <summary>
-    /// Maps the MCP endpoint at the specified path. It refuses a tool's request, which carries
+    /// Maps the MCP endpoint at the specified path. It lists each caller the tools of endpoints the caller may use, by the
+    /// access rules of the endpoints themselves. It refuses a tool's request, which carries
     /// <see cref="IMcpToolRequestFeature"/>, and with <see cref="UseMcpLoopPrevention"/> a request that carries the
     /// <c>X-MCP-Internal-Call</c> header too. With <see cref="McpScopeOptions.ResourceMetadata"/> set, it signs the caller in through the MCP SDK's
     /// scheme, requires a signed-in caller who meets the app's default and fallback policies, answers a caller who is not
@@ -161,9 +178,9 @@ public static class McpExtensions
     /// </summary>
     /// <param name="endpoints">The endpoint route builder.</param>
     /// <param name="pattern">The URL pattern for the MCP endpoint.</param>
-    /// <param name="allowAnonymous">If true, allows anonymous access to the MCP endpoint. With
-    /// <see cref="McpScopeOptions.ResourceMetadata"/> set, a client can then list the tools before it signs in, and is
-    /// asked to sign in when it calls a tool that scope validation refuses.</param>
+    /// <param name="allowAnonymous">If true, allows anonymous access to the MCP endpoint. An anonymous caller is listed only
+    /// the tools of endpoints open to anonymous callers. With <see cref="McpScopeOptions.ResourceMetadata"/> set, a client
+    /// is asked to sign in when it calls a tool that scope validation refuses.</param>
     public static IEndpointRouteBuilder MapMcpEndpoint(this IEndpointRouteBuilder endpoints, string pattern = DefaultMcpPattern, bool allowAnonymous = false)
     {
         var endpoint = endpoints.MapMcp(pattern);

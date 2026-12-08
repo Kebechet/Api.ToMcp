@@ -34,6 +34,7 @@ Api.ToMcp analyzes your existing ASP.NET Core controllers and Minimal API endpoi
 - **In-Process API Calls** - A tool runs its API request through your app's own middleware pipeline inside the process, as a request the server receives: no socket, and no address to configure behind a reverse proxy
 - **Loop Prevention** - The MCP endpoint refuses a tool's own request, so a tool cannot call back into the MCP server
 - **Auth Forwarding** - Authentication headers from MCP requests are forwarded to API calls
+- **Per-Caller Tool List** - A caller sees only the tools of endpoints they may use, by the `[Authorize]` attributes and policies your API already has
 - **OAuth Sign-In Discovery** - Serves the OAuth protected resource metadata and the `401` and `403` scope challenges with which Claude.ai, ChatGPT and MCP Inspector sign a user in
 - **Request Correlation** - A tool call and the API request it makes share one W3C trace, so their log entries and OpenTelemetry spans can be matched by trace ID
 
@@ -512,6 +513,104 @@ Set `"structuredOutput": false` in `generator.json`, and every generated tool go
 
 The host logs a warning at startup when MVC writes responses with Newtonsoft.Json while a generated tool has an output schema. A tool's request sends no `Accept` header, so MVC writes its response with the first JSON formatter in `MvcOptions.OutputFormatters`; the warning comes when that is Newtonsoft's `NewtonsoftJsonOutputFormatter`, or a class derived from it, rather than `System.Text.Json`'s `SystemTextJsonOutputFormatter`. It names the generated tools that have an output schema, the first 10 and how many more. Those of Minimal API endpoints are among them, as nothing at runtime tells them from the tools of controllers' actions, but their schemas are right: an endpoint writes its response with `System.Text.Json` whatever MVC uses. An app whose named tools are all endpoints' can ignore the warning.
 
+## Who Sees Which Tools
+
+A caller is listed only the tools of endpoints they may use. There is nothing to set up: the list follows the access rules your endpoints already have.
+
+```csharp
+[ApiController]
+[Route("api/[controller]")]
+public class OrdersController : ControllerBase
+{
+    // Listed for every caller
+    [HttpGet]
+    public Task<List<Order>> GetAll() { ... }
+
+    // Listed for signed-in callers
+    [HttpGet("mine")]
+    [Authorize]
+    public Task<List<Order>> GetMine() { ... }
+
+    // Listed for admins
+    [HttpDelete("{id}")]
+    [Authorize(Roles = "Admin")]
+    public Task<IActionResult> Delete(Guid id) { ... }
+}
+```
+
+One `app.MapMcpEndpoint("mcp")` serves everyone, each with their own list. The list only hides a tool; your API protects it. A client that calls a hidden tool by its name gets your API's own refusal, such as `HTTP 403: Forbidden`.
+
+### Which rules count
+
+- `[Authorize]`, with or without roles, a policy or authentication schemes, on an action, a controller or a Minimal API handler, and attributes derived from it
+- `.RequireAuthorization(...)` on a Minimal API endpoint, a route group or `MapControllers()`
+- attributes that implement `IAuthorizationRequirementData`
+- your app's fallback policy, for an endpoint without a rule of its own
+- MVC's authorization filters: `AuthorizeFilter`, and each of your own that implements `IAuthorizationFilter` or `IAsyncAuthorizationFilter`
+- `[AllowAnonymous]` and `.AllowAnonymous()`, which lift the rules of ASP.NET Core
+- your own middleware, where it refuses the tool's request
+
+Anything else that refuses a request runs only when the tool is called, so it hides no tool: an action or endpoint filter, `RequireHost`, or the code of the action. [Scopes](#scope-based-access-control) hide none either, as a client has to see a tool to [ask the user for its scope](#scope-challenges).
+
+### How a rule is checked
+
+The app asks itself. When a client lists the tools, it sends a request for each of them through your pipeline, in process, with [the credentials of a call](#what-the-tools-request-carries). Your middleware, sign-in and authorization treat it as they treat the call, and it stops right before your endpoint, which never runs. A tool whose request gets that far is listed.
+
+- **The request** has the tool's method and its endpoint's metadata, but no body and no arguments. Its path is the tool's route and `/mcp-tool-list`, such as `DELETE /api/orders/{id}/mcp-tool-list`. ⚠️ So a middleware that guards a path has to guard what starts with it, as `StartsWithSegments` does: one that compares the whole path does not hide the tool.
+- **The host's request logs, metrics and traces** leave it out, unlike a logging middleware such as `UseHttpLogging`. ASP.NET Core's rate limiter does not count it, and its output cache does not keep it.
+- **A redirect** to another path, as to a sign-in page, is a refusal.
+- **A handler, filter or middleware that throws** hides the tool, and the app logs a warning.
+
+⚠️ **Middleware, authorization handlers and authorization filters run once for each tool whenever a client lists the tools.** Keep them quick. One that does something about each request, such as to write an audit log, count requests or lock an account after refusals, has to leave these requests out:
+
+```csharp
+using Api.ToMcp.Runtime;
+
+app.Use(async (context, next) =>
+{
+    await next(context);
+    if (!context.IsMcpToolListing())
+    {
+        await WriteAuditLogAsync(context);
+    }
+});
+```
+
+⚠️ **A rule that needs the call's arguments hides its tool from everyone**, as the list has no arguments to check it with. An authorization handler that lets in only the owner of the order in the route is such a rule. Have it let the list through:
+
+```csharp
+using Api.ToMcp.Runtime;
+
+public class OwnerHandler(IHttpContextAccessor httpContextAccessor) : AuthorizationHandler<OwnerRequirement>
+{
+    protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, OwnerRequirement requirement)
+    {
+        if (httpContextAccessor.HttpContext?.IsMcpToolListing() == true)
+        {
+            // Every signed-in user may own an order
+            if (context.User.Identity?.IsAuthenticated == true)
+            {
+                context.Succeed(requirement);
+            }
+
+            return;
+        }
+
+        // The rule itself, for every call
+    }
+}
+```
+
+`IsMcpToolListing` is true only for a request that stops before your endpoint, so this opens no call. The rest of the policy still counts: with `RequireRole("Admin")` next to the requirement, only admins see the tool.
+
+⚠️ **With `allowAnonymous: true`, a caller without a token sees only the tools of endpoints open to anonymous callers.** If all your endpoints require sign-in, that list is empty, and nothing asks the caller to sign in. Leave `allowAnonymous` off, so the MCP endpoint asks itself; see [OAuth Sign-In](#oauth-sign-in-claudeai-chatgpt-mcp-inspector).
+
+An [invoker of your own](#custom-http-invocation) does not send the list's requests, so if it signs the API request in as someone else, such as a service account, the list does not know. The headers that the invoker's `HttpClient` and its message handlers add do count. The handlers run once for the whole list, on a `GET` of `/mcp-tool-list`, so a header made for one request alone, such as a signature of its path, does not fit the list's.
+
+Hand-written `[McpServerTool]` tools call no endpoint, so they are listed for everyone, unless you turn on the MCP SDK's own `AddAuthorizationFilters()`.
+
+⚠️ **If your code renames generated tools, keep them recognizable**, or they count as hand-written: a tool of yours that wraps one has to pass on its `Metadata`, as the SDK's `DelegatingMcpServerTool` does, and a list filter of yours that changes the names has to be registered before `AddMcpTools`.
+
 ## Scope-Based Access Control
 
 Api.ToMcp supports optional scope-based access control for MCP tools. Scopes are mapped from HTTP methods:
@@ -681,7 +780,9 @@ These calls still get an `isError: true` result with the reason, as without sign
 
 ### Listing the tools before signing in
 
-`MapMcpEndpoint("mcp", allowAnonymous: true)` lets a client connect and list the tools without a token. The metadata is still served, and a caller who sends a token is still signed in through the SDK's scheme, so the tools see that user. With `ClaimToScopeMapper` set, a tool call without a token gets the `401` challenge above, so the client signs the user in on the first call. Without it, nothing asks for a token, and an API action that requires one answers the tool with `HTTP 401: Unauthorized`.
+`MapMcpEndpoint("mcp", allowAnonymous: true)` lets a client connect and list the tools without a token: those of endpoints [open to anonymous callers](#who-sees-which-tools). The metadata is still served, and a caller who sends a token is still signed in through the SDK's scheme, so the tools see that user. With `ClaimToScopeMapper` set, a tool call without a token gets the `401` challenge above, so the client signs the user in on the first call. Without it, nothing asks for a token.
+
+⚠️ A tool of an endpoint that requires sign-in, with `[Authorize]` or a fallback policy, is not listed before the user signs in, so this fits an API whose endpoints are open and whose tools are guarded by scopes alone.
 
 ⚠️ This needs the default stateless session mode. In a stateful mode (`HttpServerSessionMode.Stateful`, or `StatefulForInitializeClients` for clients that send `initialize`), the SDK ties a session to the user who started it. A client that starts one without a token and signs in when a tool call asks for it then gets `403` for the signed-in retry in that session. `MapMcpEndpoint` logs a warning for anonymous access with discovery on and a stateful mode.
 
@@ -737,7 +838,7 @@ if (context.IsMcpToolRequest())
 }
 ```
 
-`ToolName` is the name of the tool whose call sent the request, as the MCP client called it. It is `null` only when code of your own calls the invoker outside a tool call, which includes work a tool call started, such as a task or a timer, once that call has ended. The MCP endpoint refuses a request that carries the feature; see [What the tool's request carries](#what-the-tools-request-carries).
+`ToolName` is the name of the tool whose call sent the request, as the MCP client called it, or the tool a request of [the tool list](#how-a-rule-is-checked) is about. It is `null` only when code of your own calls the invoker outside a tool call, which includes work a tool call started, such as a task or a timer, once that call has ended. The MCP endpoint refuses a request that carries the feature; see [What the tool's request carries](#what-the-tools-request-carries).
 
 A rate limiter that covers the MCP endpoint, such as a global one, counts the MCP request against the client already, so give the tool's requests a partition of their own for each client, keyed by the mark and the client's address:
 
@@ -1041,7 +1142,7 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:5080/mcp --met
 
 | Look at | What it tells you |
 |---|---|
-| The tool list | One tool per selected action, named by `toolNameFormat`, plus every hand-written `[McpServerTool]`. If one is missing, see [A tool is missing](#a-tool-is-missing). |
+| The tool list | One tool per selected action [the caller may use](#who-sees-which-tools), named by `toolNameFormat`, plus every hand-written `[McpServerTool]`. If one is missing, see [A tool is missing](#a-tool-is-missing). |
 | `description`, and each argument's | The `<summary>` and `<param>` text, which is what the model reads. `Invokes Controller.Action` or `Parameter: name` is the generic fallback: the XML comment is missing or the project does not generate XML docs. See [Tool Descriptions](#tool-descriptions). |
 | `title` and `annotations` | The title derived from the action name, and the read-only, destructive, idempotent and open-world hints derived from the scope and HTTP method. See [Tool annotations](#tool-annotations) and [Tool titles](#tool-titles). |
 | `inputSchema` | One property per route, query, header, form and body parameter. A request DTO's properties carry their XML `<summary>` as `description`; see [Request fields](#request-fields-dto-properties-nested-objects-array-items). |
@@ -1053,7 +1154,7 @@ The Inspector negotiates protocol `2025-11-25` unless told otherwise, so a tool 
 
 ### Auth and scopes
 
-Every tool is listed, whatever the caller is allowed to do: scopes are checked when a tool is called, not when the list is built. To call tools behind auth, send the header your API expects; the generated tools forward it to the API call:
+The list holds the tools of endpoints the caller may use; see [Who Sees Which Tools](#who-sees-which-tools). Scopes are checked when a tool is called, not when the list is built. To list and call tools behind auth, send the header your API expects; the generated tools forward it to the API call:
 
 ```bash
 npx @modelcontextprotocol/inspector@latest --cli http://localhost:5080/mcp --header "Authorization: Bearer <token>" --method tools/call --tool-name Products_GetAll
@@ -1079,6 +1180,8 @@ With [OAuth sign-in discovery](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) on
 
 ### A tool is missing
 
+- The caller may not use its endpoint: a tool behind `[Authorize(Roles = "Admin")]` is listed for admins only. List the tools with the token of a user who may; see [Who Sees Which Tools](#who-sees-which-tools). ASP.NET Core logs which requirement refused the caller, at level `Information`, in the category `Microsoft.AspNetCore.Authorization`.
+- The app does not serve its endpoint, or an older version of this package generated it, or an authorization handler or a middleware failed. The app logs a warning that the tool is `not listed`; see [Troubleshooting](#troubleshooting).
 - The Inspector lists what the running app registered. After changing `generator.json` or an attribute, rebuild, restart the app and connect again.
 - The `generator.json` the package creates on the first build is `SelectedOnly` with an empty `include`, so it exposes only `[McpExpose]` actions until you list others or switch to `AllExceptExcluded`. The build that creates it warns with `MCP100`, and `MCP006` follows while no tool is generated.
 - A `generator.json` that is not valid JSON (a trailing comma is enough) means the defaults, `SelectedOnly` with nothing included, so again only `[McpExpose]` actions. A `mode` other than those two is read as `SelectedOnly`, with the file's `include` list. Both give build warning `MCP001`, pointing at what could not be read; see [Troubleshooting](#troubleshooting).
@@ -1242,6 +1345,13 @@ Suppress one with `<NoWarn>$(NoWarn);MCP100</NoWarn>`. To keep one a warning whi
 **Startup warning `HttpServerTransportOptions.PerSessionExecutionContext is true and SessionMode is ...`.**
 - A stateful session then runs every tool call without the HTTP request that carried it, so the tools forward no `Authorization` header and scope validation refuses every call. Set `PerSessionExecutionContext` to `false`, its default; see [When the link breaks](#when-the-link-breaks).
 
+**Warning `The tool ... is not listed: ...` or `The tools ... are not listed: ...`, when a client lists the tools.**
+- `the app serves no endpoint at ...`: the tool's endpoint is not mapped, so its access rules cannot be read and every call would fail. Map it, as with `app.MapControllers()`.
+- `the app sets MvcOptions.EnableEndpointRouting to false`: with MVC's old routing, the app cannot be asked who may use a tool without running its action. Remove the setting, and replace `app.UseMvc()` with `app.MapControllers()`.
+- `an older version of Api.ToMcp generated it`: rebuild the project or library the tool is in with the version of the package the app uses.
+- `whether the caller may use its endpoint ... could not be found out`: your app answered the list's request with the status in the entry. `500` means that a middleware, an authorization handler or a filter threw, and the exception is in the entry before. Any other status comes from a middleware that does not let the request through, such as one that needs a body or a value from the route; if it lets the tool's calls through, have it let these requests through too, by `IsMcpToolListing()`. A plain refusal, `401`, `403` or a redirect to sign in, is logged at `Debug` only, as is every entry after the first for a tool. See [How a rule is checked](#how-a-rule-is-checked).
+- `a message handler of the HttpClient ... failed, or did not pass the request on`: the message handlers you added to the invoker's client run once for each list, and one of them threw or answered the request itself.
+
 **Tool calls return `401`/`403`.**
 - Auth forwarding only works when the MCP request itself carries an `Authorization` header — it is forwarded to the API call verbatim. The API call also carries the MCP request's client certificate; cookies are never forwarded.
 - When scope validation is enabled, the request must be authenticated and the mapped scope must cover the tool's required scope (`Read`/`Write`/`Delete`).
@@ -1358,6 +1468,7 @@ public static class ProductsController_GetByIdTool
     [McpServerTool(Name = "Products_GetById", Title = "Get by id", UseStructuredContent = true, OutputSchemaType = typeof(global::DemoApi.Models.Product), ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [global::Api.ToMcp.Runtime.McpGeneratedTool(IsOutputNullable = false)]
     [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Read)]
+    [global::Api.ToMcp.Runtime.McpToolEndpoint("GET", "/api/products/{id:guid}", Controller = "DemoApi.Controllers.ProductsController", Action = "GetById")]
     [Description("Gets a product by its unique identifier.")]
     public static async Task<object> InvokeAsync(
         IMcpHttpInvoker invoker,
@@ -1375,9 +1486,20 @@ public static class ProductsController_GetByIdTool
 }
 ```
 
-On success `McpStructuredOutput.FromResult` returns the parsed body, which the SDK sends as structured content; on an error it returns the invoker's `CallToolResult` unchanged. A route value that would change the URL's path, empty where the route needs one, `.` or `..`, returns an error result before the API is called, as [Required and optional arguments](#required-and-optional-arguments) describes. `[McpGeneratedTool]` is for `AddMcpTools`, which builds the output schema from it. `[McpRequiredScope]` names the scope the tool passes to `BeforeInvokeAsync`, which [OAuth sign-in discovery](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) reads before the tool runs; every generated tool has it. A tool without an output schema returns the invoker's `CallToolResult` directly, as `Task<CallToolResult>`.
+On success `McpStructuredOutput.FromResult` returns the parsed body, which the SDK sends as structured content; on an error it returns the invoker's `CallToolResult` unchanged. A route value that would change the URL's path, empty where the route needs one, `.` or `..`, returns an error result before the API is called, as [Required and optional arguments](#required-and-optional-arguments) describes. `[McpGeneratedTool]` is for `AddMcpTools`, which builds the output schema from it. `[McpRequiredScope]` names the scope the tool passes to `BeforeInvokeAsync`, which [OAuth sign-in discovery](#oauth-sign-in-claudeai-chatgpt-mcp-inspector) reads before the tool runs. `[McpToolEndpoint]` names the endpoint the tool calls, whose access rules decide [who sees the tool](#who-sees-which-tools). Every generated tool has both. A tool without an output schema returns the invoker's `CallToolResult` directly, as `Task<CallToolResult>`.
 
 The tool's arguments keep the names of the action's parameters, as MCP passes them by name. The tool's own parameters and variables, `invoker`, `cancellationToken`, `route`, `queryParts`, `bodyJson`, `headers`, `formParts`, `request` and `route<name>` for each route value, give way to them: one that an action parameter already has gets a number, such as `route2`, and a type the tool refers to, `System`, `JsonSerializer` or `McpScope`, is written as `global::...` when a parameter has its name.
+
+## Migrating from 3.x
+
+4.0 lists a caller only the tools of endpoints they may use; 3.x listed every tool to everyone. See [Who Sees Which Tools](#who-sees-which-tools). Calls are unchanged. Check these:
+
+- ⚠️ **`MapMcpEndpoint(..., allowAnonymous: true)`.** A caller without a token no longer sees the tools of endpoints that require sign-in. Remove `allowAnonymous` to have the MCP endpoint ask for sign-in.
+- ⚠️ **Authorization handlers that need the call's arguments**, such as a record's owner. Their tools are hidden until the handler lets the list through with `IsMcpToolListing()`; see [How a rule is checked](#how-a-rule-is-checked).
+- **An invoker of your own that signs the API request in as someone else.** The list goes by the caller of the MCP endpoint, so that caller needs the access themselves to see the tools.
+- ⚠️ **Middleware, authorization handlers and filters that do something about each request**, such as to write an audit log or lock an account after refusals. They now also run for each tool whenever a client lists the tools, and have to leave those requests out with `IsMcpToolListing()`; see [How a rule is checked](#how-a-rule-is-checked).
+- **A library with generated tools.** Rebuild it with 4.0; tools generated by an older version are not listed.
+- **`EnableEndpointRouting = false`, as `app.UseMvc()` needs.** Such an app lists no generated tools. Remove the setting, and replace `app.UseMvc()` with `app.MapControllers()`.
 
 ## Migrating from 2.x
 

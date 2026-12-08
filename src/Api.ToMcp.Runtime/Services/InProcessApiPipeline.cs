@@ -81,11 +81,19 @@ internal sealed class InProcessApiPipeline
     /// <exception cref="InvalidOperationException">The host has not built the pipeline.</exception>
     public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, HttpContext? caller, CancellationToken cancellationToken)
     {
+        var headerProbe = ToolRequestHeaderProbe.Find(request);
+        if (headerProbe is not null)
+        {
+            headerProbe.Take(request);
+            return new HttpResponseMessage(HttpStatusCode.NoContent) { RequestMessage = request };
+        }
+
         var application = _application ?? throw new InvalidOperationException(
             $"The tool's API request {request.Method} {request.RequestUri} cannot run: a tool runs its API request in process, through the app's request pipeline, " +
             "and the host has not built it. An ASP.NET Core web host builds it when it starts, so call a tool only once the app has started, with app.Run(), " +
             "app.StartAsync() or WebApplicationFactory, and register no IApplicationBuilderFactory of your own after AddMcpTools.");
         var forwardedPathBase = GetForwardedPathBase(caller);
+        var rehearsal = ToolRehearsal.Find(request);
 
         var response = await ServeAsync(application, request, caller, forwardedPathBase, cancellationToken);
         for (var redirections = 0; redirections < MaxAutomaticRedirections; redirections++)
@@ -96,9 +104,16 @@ internal sealed class InProcessApiPipeline
                 return response;
             }
 
+            var isRedirectedAsGet = IsRedirectedAsGet((int)response.StatusCode, request.Method);
+            var isRehearsalSentElsewhere = rehearsal is not null && (isRedirectedAsGet || !ToolRehearsal.IsRedirectedToItself(request.RequestUri!, target));
+            if (isRehearsalSentElsewhere)
+            {
+                return response;
+            }
+
             // HttpClientHandler drops Authorization on every redirect, as it may lead to another server. Here it leads only
             // back into the app that served the request, so the hop keeps it, as the same user's next request.
-            if (IsRedirectedAsGet((int)response.StatusCode, request.Method))
+            if (isRedirectedAsGet)
             {
                 request.Method = HttpMethod.Get;
                 request.Content = null;
@@ -214,6 +229,7 @@ internal sealed class InProcessApiPipeline
         }
 
         var callerActivity = Activity.Current;
+        var rehearsal = ToolRehearsal.Find(request);
 
         Task<Exception?> serving;
 
@@ -222,7 +238,7 @@ internal sealed class InProcessApiPipeline
         // the request's own, so the MCP request would lose its context.
         using (ExecutionContext.SuppressFlow())
         {
-            serving = Task.Run(() => RunAsync(application, exchange, callerActivity));
+            serving = Task.Run(() => RunAsync(application, exchange, callerActivity, rehearsal));
         }
 
         // Canceling the call stops the wait at once, as it stops HttpClient's, even when the app does not watch the abort.
@@ -240,7 +256,8 @@ internal sealed class InProcessApiPipeline
             throw new HttpRequestException("The app threw after the response of the tool's in-process API request started.", unhandledException);
         }
 
-        _logger.LogInformation(
+        _logger.Log(
+            rehearsal is null ? LogLevel.Information : LogLevel.Debug,
             "Served the tool's API request {Method} {Url} in process with {StatusCode} in {ElapsedMilliseconds} ms.",
             request.Method.Method,
             request.RequestUri,
@@ -275,16 +292,18 @@ internal sealed class InProcessApiPipeline
 
     /// <summary>
     /// Runs the request through the pipeline as the server's hosting runs one it receives, and returns the exception the
-    /// app let escape, if any.
+    /// app let escape, if any. A request of <paramref name="rehearsal"/> gets no telemetry of hosting's: it is no request to
+    /// the endpoint, whose counts of requests and failures it would change.
     /// </summary>
-    private async Task<Exception?> RunAsync(RequestDelegate application, InProcessExchange exchange, Activity? callerActivity)
+    private async Task<Exception?> RunAsync(RequestDelegate application, InProcessExchange exchange, Activity? callerActivity, ToolRehearsal? rehearsal)
     {
         using (exchange)
         {
             Activity.Current = callerActivity;
 
             var context = _httpContextFactory.Create(exchange.Features);
-            var diagnostics = _diagnostics.BeginRequest(context);
+            rehearsal?.Prepare(context);
+            var diagnostics = rehearsal is null ? _diagnostics.BeginRequest(context) : null;
             Exception? unhandledException = null;
             Exception? reportedException = null;
             var hasAppStartedTheResponse = false;
@@ -321,7 +340,11 @@ internal sealed class InProcessApiPipeline
             }
             finally
             {
-                _diagnostics.EndRequest(context, diagnostics, reportedException);
+                if (diagnostics is not null)
+                {
+                    _diagnostics.EndRequest(context, diagnostics, reportedException);
+                }
+
                 _httpContextFactory.Dispose(context);
             }
 

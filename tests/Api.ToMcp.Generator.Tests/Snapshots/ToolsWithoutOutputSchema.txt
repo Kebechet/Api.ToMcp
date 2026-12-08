@@ -16,6 +16,7 @@ namespace Api.ToMcp.Generated
     {
         [McpServerTool(Name = "Products_Search", Title = "Search", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Read)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("GET", "/api/products", Controller = "TestApi.ProductsController", Action = "Search")]
         [Description("Finds products by name.")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,
@@ -54,6 +55,7 @@ namespace Api.ToMcp.Generated
     {
         [McpServerTool(Name = "Products_GetLabel", Title = "Get label", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Read)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("GET", "/api/products/{id}/label", Controller = "TestApi.ProductsController", Action = "GetLabel")]
         [Description("Invokes ProductsController.GetLabel")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,
@@ -89,6 +91,7 @@ namespace Api.ToMcp.Generated
     {
         [McpServerTool(Name = "Products_Create", Title = "Create", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Write)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("POST", "/api/products", Controller = "TestApi.ProductsController", Action = "Create")]
         [Description("Invokes ProductsController.Create")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,
@@ -122,6 +125,7 @@ namespace Api.ToMcp.Generated
     {
         [McpServerTool(Name = "Products_Delete", Title = "Delete", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
         [global::Api.ToMcp.Runtime.McpRequiredScope(McpScope.Delete)]
+        [global::Api.ToMcp.Runtime.McpToolEndpoint("DELETE", "/api/products/{id}", Controller = "TestApi.ProductsController", Action = "Delete")]
         [Description("Invokes ProductsController.Delete")]
         public static async Task<CallToolResult> InvokeAsync(
             IMcpHttpInvoker invoker,
